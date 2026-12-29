@@ -89,9 +89,13 @@ Fences: for type 3 the value is written directly in the structure; only type 5 (
 
 ## 4. The display clock
 
-Refreshes are calculated from the performance counter, 60 per second, the n-th one at `n * 10^7 / 60`. dwmcore says with
-`SetSyncRefreshCountWaitTarget` which refresh it waits for, and the clock thread wakes up only at that moment, so there are no
-timed wake-ups when idle. A flip counts as "displayed" only from the next refresh on, and the statistics are answered accordingly.
+Refreshes are calculated from the performance counter at the configured refresh rate (`POCKETNT_REFRESH_RATE`, 30–240 Hz, 60 Hz
+by default; invalid values fall back to 60 Hz), with the n-th refresh at `n * 10^7 / rate` (computed via integer quotient and
+remainder to avoid 64-bit overflow). The same rate is reported by `NtGdiGetDeviceCaps` (`VREFRESH`),
+`NtUserEnumDisplaySettings`, `NtUserQueryDisplayConfig`, `NtUserDisplayConfigGetDeviceInfo`, `NtGdiDdDDIGetDisplayModeList`,
+and `NtGdiDdDDIGetScanLine`. dwmcore says with `SetSyncRefreshCountWaitTarget` which refresh it waits for, and the clock thread
+wakes up only at that moment, so there are no timed wake-ups when idle. A flip counts as "displayed" only from the next refresh
+on, and the statistics are answered accordingly.
 
 ## 5. The driver code (win32kbase.sys)
 
@@ -140,7 +144,7 @@ timed wake-ups when idle. A flip counts as "displayed" only from the next refres
 | Input sinks looking up a window | The driver's own handle table is empty (section 12.3), so input sinks of kind 3 have no window. Touch is dispatched by `win32k/`; no effect seen so far |
 | dxgk Escape type 1034 (40 bytes) | Called by dwm, unknown, refused |
 | dxgk Escape type 1032 (head-mounted displays) | Implemented: 0 of them |
-| `NtGdiDdDDIGetDisplayModeList` | Implemented: the panel's only mode (screen size, A8R8G8B8, 60 Hz, progressive); the structure follows the public documentation and was not checked against dxgkrnl of 15254 |
+| `NtGdiDdDDIGetDisplayModeList` | Implemented: the panel's only mode (screen size, A8R8G8B8, configured refresh rate / 60 Hz default, progressive); the structure follows the public documentation and was not checked against dxgkrnl of 15254 |
 | `NtGdiDdDDIQueryProcessOfferInfo`, `TrimProcessCommitment` | Implemented, answer 0 bytes (`OfferAllocations` is not implemented, so no memory has been offered). The structures were read from the disassembly of the caller, PsmServiceExtHost.dll |
 | `NtGdiDdDDIGetYieldPercentage` | Implemented: a valid device gets the answer 0% (the structure layout `{hDevice, percentage@4}` is from memory, not checked, and no call was tested either) |
 | `NtMapCMFModule` | Not implemented, no effect at present |

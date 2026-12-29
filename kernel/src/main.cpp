@@ -129,6 +129,10 @@ int main(int argc, char** argv) {
             g_config.screen_h = h;
         }
     }
+    if (const char* hz = std::getenv("POCKETNT_REFRESH_RATE")) {
+        unsigned long r = std::strtoul(hz, nullptr, 10);
+        if (r >= 30 && r <= 240) g_config.refresh_rate = static_cast<u32>(r);
+    }
     if (root.empty()) {
         const char* env = std::getenv("POCKETNT_ROOT");
         root = env ? env : "rootfs";

@@ -1,5 +1,5 @@
 // The display as the graphics kernel offers it to the window manager: one source with one picture, which a present
-// with the flag Flip changes, and a vertical blank 60 times a second.
+// with the flag Flip changes, and a vertical blank at the configured refresh rate (60 times a second by default).
 //
 // There is no picture to exchange: the frame buffer is the one that the app shows (host.hpp). A flip copies the parts
 // that are new, so that the buffer it came from is free again when the present returns.
@@ -11,8 +11,12 @@
 #include <condition_variable>
 #include <csignal>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <thread>
+#ifdef __aarch64__
+#include <arm_neon.h>
+#endif
 
 #include "../boot.hpp"
 #include "../log.hpp"
@@ -39,10 +43,18 @@ u32* frame_buffer() {
     return reinterpret_cast<u32*>(at + kFrameHeader);
 }
 
-// The refreshes of the display are counted by the performance counter: 60 a second, number n at time_of(n).
-constexpr u64 kSecond = 10'000'000, kRate = 60;
-u32 refresh_at(u64 t) { return static_cast<u32>(t * kRate / kSecond); }
-u64 time_of(u64 n) { return (n * kSecond + kRate - 1) / kRate; }
+// The refreshes of the display are counted by the performance counter: rate a second, number n at time_of(n).
+constexpr u64 kSecond = 10'000'000;
+u64 display_rate() { return g_config.refresh_rate ? g_config.refresh_rate : 60; }
+u64 refresh_count(u64 t) {
+    const u64 rate = display_rate();
+    return (t / kSecond) * rate + (t % kSecond) * rate / kSecond;
+}
+u32 refresh_at(u64 t) { return static_cast<u32>(refresh_count(t)); }
+u64 time_of(u64 n) {
+    const u64 rate = display_rate();
+    return (n / rate) * kSecond + ((n % rate) * kSecond + rate - 1) / rate;
+}
 
 // The vertical blank as an event of this process. The window manager says with SetSyncRefreshCountWaitTarget for which
 // refresh it waits, and is woken at that one. Until it does so for the first time there is an event for each.
@@ -87,7 +99,7 @@ struct Clock {
                 lk.lock();
                 continue;
             }
-            u64 at = time_of(now * kRate / kSecond + (wanted - refresh));
+            u64 at = time_of(refresh_count(now) + (wanted - refresh));
             bool changed = cv.wait_for(lk, std::chrono::nanoseconds((at - now) * 100)) == std::cv_status::no_timeout;
             if (targets || changed) continue;
             lk.unlock();
@@ -162,12 +174,27 @@ bool flip(const u8* pixels, u32 pitch, i32 w, i32 h, const std::vector<Rect>& pa
         if (r.empty()) continue;
         all = unite(all, r);
         changed += u64(r.right - r.left) * u64(r.bottom - r.top);
+        if (!rgba && r.left == 0 && r.right == w && pitch == u32(w) * 4) {
+            std::memcpy(to + size_t(r.top) * size_t(w), pixels + u64(r.top) * pitch, size_t(r.bottom - r.top) * size_t(pitch));
+            continue;
+        }
         for (i32 y = r.top; y < r.bottom; ++y) {
             const u32* in = reinterpret_cast<const u32*>(pixels + u64(y) * pitch);
             u32* out = to + size_t(y) * size_t(w);
-            if (!rgba) std::copy(in + r.left, in + r.right, out + r.left);
-            else
-                for (i32 x = r.left; x < r.right; ++x) out[x] = (in[x] & 0xFF00FF00) | (in[x] >> 16 & 0xFF) | (in[x] & 0xFF) << 16;
+            if (!rgba) {
+                std::memcpy(out + r.left, in + r.left, size_t(r.right - r.left) * 4);
+            } else {
+                i32 x = r.left;
+#ifdef __aarch64__
+                static constexpr u8 kSwapIdx[16] = {2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15};
+                const uint8x16_t idx = vld1q_u8(kSwapIdx);
+                for (; x + 4 <= r.right; x += 4) {
+                    uint8x16_t v = vld1q_u8(reinterpret_cast<const u8*>(in + x));
+                    vst1q_u8(reinterpret_cast<u8*>(out + x), vqtbl1q_u8(v, idx));
+                }
+#endif
+                for (; x < r.right; ++x) out[x] = (in[x] & 0xFF00FF00) | (in[x] >> 16 & 0xFF) | (in[x] & 0xFF) << 16;
+            }
         }
     }
     {
@@ -181,7 +208,7 @@ bool flip(const u8* pixels, u32 pitch, i32 w, i32 h, const std::vector<Rect>& pa
     std::lock_guard lk(c.mu);
     u64 now = interrupt_time_100ns();
     c.go_on(refresh_at(now));
-    c.coming.push_back({count, refresh_at(now) + 1, time_of(now * kRate / kSecond + 1)});
+    c.coming.push_back({count, refresh_at(now) + 1, time_of(refresh_count(now) + 1)});
     return true;
 }
 
@@ -197,7 +224,7 @@ void flip_statistics(u64 at) {
     *gp<u32>(at + 0xC) = c.shown.refresh;
     *gp<u64>(at + 0x10) = c.shown.time;
     *gp<u32>(at + 0x18) = refresh;
-    *gp<u64>(at + 0x20) = time_of(now * kRate / kSecond);
+    *gp<u64>(at + 0x20) = time_of(refresh_count(now));
     *gp<u32>(at + 0x28) = 0;
 }
 
@@ -214,7 +241,7 @@ NTSYS(NtGdiDdDDIWaitForVerticalBlankEvent) {
     const u64 p = c.arg(0);
     if (!p || !is_adapter(*gp<u32>(p))) return st::INVALID_PARAMETER;
     const u64 now = interrupt_time_100ns();
-    std::this_thread::sleep_for(std::chrono::nanoseconds((time_of(now * kRate / kSecond + 1) - now) * 100));
+    std::this_thread::sleep_for(std::chrono::nanoseconds((time_of(refresh_count(now) + 1) - now) * 100));
     return st::SUCCESS;
 }
 // D3DKMT_SETSYNCREFRESHCOUNTWAITTARGET {hAdapter, hDevice, source, refresh}
@@ -282,7 +309,8 @@ NTSYS(NtGdiDdDDIGetDisplayModeList) {
         return st::BUFFER_TOO_SMALL;
     }
     u32* m = gp<u32>(list);
-    const u32 mode[11] = {u32(screen_w()), u32(screen_h()), kA8R8G8B8, u32(kRate), u32(kRate), 1, kProgressive, kIdentity, 0,
+    const u32 rate = static_cast<u32>(display_rate());
+    const u32 mode[11] = {u32(screen_w()), u32(screen_h()), kA8R8G8B8, rate, rate, 1, kProgressive, kIdentity, 0,
                           kValidatedAgainstMonitor, 0};
     std::copy(mode, mode + 11, m);
     count = kModes;

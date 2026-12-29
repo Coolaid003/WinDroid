@@ -1,0 +1,30 @@
+caps: 60
+settings: 60 (status 0)
+mode: 60 (60/1, status 0)
+config: path 60/1, signal 60/1 (status 0)
+vblank: ok (status 0)
+[exit 0]
+caps: 120
+settings: 120 (status 0)
+mode: 120 (120/1, status 0)
+config: path 120/1, signal 120/1 (status 0)
+vblank: ok (status 0)
+[exit 0]
+caps: 60
+settings: 60 (status 0)
+mode: 60 (60/1, status 0)
+config: path 60/1, signal 60/1 (status 0)
+vblank: ok (status 0)
+[exit 0]
+caps: 60
+settings: 60 (status 0)
+mode: 60 (60/1, status 0)
+config: path 60/1, signal 60/1 (status 0)
+vblank: ok (status 0)
+[exit 0]
+caps: 60
+settings: 60 (status 0)
+mode: 60 (60/1, status 0)
+config: path 60/1, signal 60/1 (status 0)
+vblank: ok (status 0)
+[exit 0]
