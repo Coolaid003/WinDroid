@@ -111,12 +111,32 @@ static HRESULT do_register(IPackageManager* manager, const Text& folder, Deploym
     if (hr < 0 && operation->GetResults(result.out()) >= 0 && result) tell(ask(result, &IDeploymentResult::get_ErrorText));
     return hr;
 }
-static HRESULT do_add_package(IPackageManager* manager, const Text& file) {
-    Letters uri; uri << u"file:///"; for (u32 i = 0; i < file.size(); ++i) uri.add(file[i] == '\\' ? u'/' : file[i]);
-    auto address = ask(statics<IUriRuntimeClassFactory>(u"Windows.Foundation.Uri"), &IUriRuntimeClassFactory::CreateUri, text_of(uri).h);
+static Text file_uri_of(const Text& file) {
+    static const char16_t kHex[] = u"0123456789ABCDEF";
+    Letters uri;
+    uri << u"file:///";
+    for (u32 i = 0; i < file.size(); ++i) {
+        char16_t c = file[i] == '\\' ? u'/' : file[i];
+        if (c <= 0x20 || c == '%' || c == '#' || c == '?' || c == '[' || c == ']' || c == '"') {
+            uri.add('%');
+            uri.add(kHex[(c >> 4) & 0xF]);
+            uri.add(kHex[c & 0xF]);
+        } else {
+            uri.add(c);
+        }
+    }
+    return text_of(uri);
+}
+static HRESULT do_add_package(IPackageManager* manager, const Text& file, Text* error_out = nullptr) {
+    auto address = ask(statics<IUriRuntimeClassFactory>(u"Windows.Foundation.Uri"), &IUriRuntimeClassFactory::CreateUri, file_uri_of(file).h);
+    if (!address) return (HRESULT)0x80070057;
     auto operation = ask(manager, &IPackageManager::AddPackageAsync, address.p, nullptr, (DeploymentOptions)0); if (!operation) return E_FAIL;
     HRESULT hr = wait(operation); Ref<IDeploymentResult> result;
-    if (hr < 0 && operation->GetResults(result.out()) >= 0 && result) tell(ask(result, &IDeploymentResult::get_ErrorText));
+    if (hr < 0 && operation->GetResults(result.out()) >= 0 && result) {
+        Text err = ask(result, &IDeploymentResult::get_ErrorText);
+        tell(err);
+        if (error_out) *error_out = err;
+    }
     return hr;
 }
 static void note(const Text& name, const Version& v, const Text& more = Text()) { Text t = text(v) + more; RegSetKeyValueW(kUser, kKnown, name.data(), 1, t.data(), 2 * t.size() + 2); }
@@ -485,12 +505,87 @@ static void service_main(u32, char16_t**) {
     if (!listed) cameras(6);
     report(1);
 }
+// ---- user-triggered sideload from Android Settings (C:\Data\Users\Public\.w10m-install.req / .res) ----
+static const char16_t kInstallReq[] = u"C:\\Data\\Users\\Public\\.w10m-install.req";
+static const char16_t kInstallRes[] = u"C:\\Data\\Users\\Public\\.w10m-install.res";
+
+static void write_sideload_result(const Text& msg) {
+    auto b = utf8(msg);
+    write_file(kInstallRes, b.p, b.n);
+}
+
+static void enable_sideload_unlock() {
+    static const char16_t kUnlock[] = u"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AppModelUnlock";
+    u32 one = 1;
+    RegSetKeyValueW(kMachine, kUnlock, u"AllowDevelopmentWithoutDevLicense", 4, &one, 4);
+    RegSetKeyValueW(kMachine, kUnlock, u"AllowAllTrustedApps", 4, &one, 4);
+}
+
+static int sideload_as_system() {
+    enable_sideload_unlock();
+    HANDLE token = nullptr;
+    for (int i = 0; i < 30 && UMgrGetSessionActiveShellUserToken(0, &token) < 0; ++i) Sleep(500);
+    if (!token) {
+        write_sideload_result(u"ERR no active Windows user session\n");
+        return 1;
+    }
+    void* environment = nullptr;
+    CreateEnvironmentBlock(&environment, token, 0);
+    HANDLE child = as_user(token, environment, u"sideload-user");
+    CloseHandle(token);
+    if (!child) {
+        write_sideload_result(u"ERR could not start package installer as user\n");
+        return 1;
+    }
+    u32 code = 1;
+    if (WaitForSingleObject(child, 180000) || !GetExitCodeProcess(child, &code)) {
+        write_sideload_result(u"ERR timed out waiting for package installer\n");
+        CloseHandle(child);
+        return 1;
+    }
+    CloseHandle(child);
+    if (code == 0) close_tiles();
+    return (int)code;
+}
+
+static int sideload_as_user() {
+    List<u8> raw;
+    if (!read_file(kInstallReq, raw) || !raw.n) {
+        write_sideload_result(u"ERR missing install request file\n");
+        return 1;
+    }
+    Text path = from_utf8(raw.p, raw.n);
+    while (path.size() && (path[path.size() - 1] == '\r' || path[path.size() - 1] == '\n' || path[path.size() - 1] == ' '))
+        path = path.mid(0, path.size() - 1);
+    if (!path.size() || !exists(path)) {
+        write_sideload_result(Text(u"ERR file not found: ") + path + u"\n");
+        return 1;
+    }
+    auto manager = create<IPackageManager>(u"Windows.Management.Deployment.PackageManager");
+    if (!manager) {
+        write_sideload_result(u"ERR Windows PackageManager is unavailable\n");
+        return 1;
+    }
+    Text err;
+    HRESULT hr = do_add_package(manager, path, &err);
+    if (hr >= 0) {
+        tell(Text(u"sideloaded ") + path);
+        write_sideload_result(u"OK\n");
+        return 0;
+    }
+    tell(Text(u"sideload failed ") + path + u": " + hex((u32)hr));
+    write_sideload_result(Text(u"ERR 0x") + hex((u32)hr) + (err.size() ? Text(u"\n") + err : Text()) + u"\n");
+    return 1;
+}
+
 extern "C" void start() {
     const char16_t* p = GetCommandLineW(); bool quoted = *p == '"';
     if (quoted) { do ++p; while (*p && *p != '"'); if (*p) ++p; } else while (*p && *p != ' ') ++p;
     while (*p == ' ') ++p;
     if (!*p) { struct { const char16_t* name; void (*run)(u32, char16_t**); } table[2] = {{u"W10MApps", service_main}, {nullptr, nullptr}}; ExitProcess(!StartServiceCtrlDispatcherW(table)); }
     need(RoInitialize(1));
+    if (Text(p) == u"sideload") ExitProcess((u32)sideload_as_system());
+    if (Text(p) == u"sideload-user") ExitProcess((u32)sideload_as_user());
     if (Text(p) == u"update" || Text(p) == u"windows" || Text(p) == u"stubs") {
         also_say = [](const Text& t) { static char16_t path[300]; if (!*path) ExpandEnvironmentStringsW(u"%LOCALAPPDATA%\\W10MApps.txt", path, 300); append_line(path, t); };
         if (Text(p) == u"windows") ExitProcess(inbox());

@@ -1,1 +1,1 @@
-{ "program": "setup", "version": "1.3.4", "dlls": ["ntdll.dll", "kernel32legacy.dll", "sechost.dll", "cfgmgr32.dll", "usermgrcli.dll", "userenv.dll"] }
+{ "program": "setup", "version": "1.3.5", "dlls": ["ntdll.dll", "kernel32legacy.dll", "sechost.dll", "cfgmgr32.dll", "usermgrcli.dll", "userenv.dll"] }
