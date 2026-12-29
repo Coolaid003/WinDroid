@@ -76,8 +76,11 @@ Escape（类型 0），第一个 u32 是编号：
 
 ## 4. 显示时钟
 
-刷新按性能计数器计算，每秒 60 次，第 n 次在 `n * 10^7 / 60`。dwmcore 用 `SetSyncRefreshCountWaitTarget` 说明等哪一次刷新，
-时钟线程只在那一刻醒来，所以空闲时没有定时唤醒。一次翻转从下一次刷新起才算“已显示”，统计按此回答。
+刷新按性能计数器、以配置的刷新率计算（`POCKETNT_REFRESH_RATE`，30–240 Hz，默认 60 Hz；非法值回退到 60 Hz），
+第 n 次在 `n * 10^7 / rate`（按商和余数拆分计算以避免 64 位溢出）。`NtGdiGetDeviceCaps`（`VREFRESH`）、
+`NtUserEnumDisplaySettings`、`NtUserQueryDisplayConfig`、`NtUserDisplayConfigGetDeviceInfo`、
+`NtGdiDdDDIGetDisplayModeList` 和 `NtGdiDdDDIGetScanLine` 均报告同一刷新率。dwmcore 用
+`SetSyncRefreshCountWaitTarget` 说明等哪一次刷新，时钟线程只在那一刻醒来，所以空闲时没有定时唤醒。一次翻转从下一次刷新起才算“已显示”，统计按此回答。
 
 ## 5. 驱动代码（win32kbase.sys）
 
@@ -118,7 +121,7 @@ Escape（类型 0），第一个 u32 是编号：
 | 输入槽查找窗口 | 驱动自己的句柄表是空的（第 12.3 节），种类 3 的输入槽因此不带窗口。触摸由 `win32k/` 分发，目前没有看到影响 |
 | dxgk Escape 类型 1034（40 字节） | dwm 调用，未知，拒绝 |
 | dxgk Escape 类型 1032（头戴显示器） | 已实现：0 个 |
-| `NtGdiDdDDIGetDisplayModeList` | 已实现：面板唯一的模式（屏幕大小，A8R8G8B8，60 Hz，逐行）；结构按公开文档，未与 15254 的 dxgkrnl 核对 |
+| `NtGdiDdDDIGetDisplayModeList` | 已实现：面板唯一的模式（屏幕大小，A8R8G8B8，配置的刷新率 / 默认 60 Hz，逐行）；结构按公开文档，未与 15254 的 dxgkrnl 核对 |
 | `NtGdiDdDDIQueryProcessOfferInfo`、`TrimProcessCommitment` | 已实现，回答 0 字节（`OfferAllocations` 没有实现，所以没有提供出去的内存）。结构从调用方 PsmServiceExtHost.dll 的反汇编读出 |
 | `NtGdiDdDDIGetYieldPercentage` | 已实现：有效设备回答 0 %（结构布局 `{hDevice, 百分比@4}` 凭记忆，未核对，也没有测试调用过） |
 | `NtMapCMFModule` | 未实现，目前无影响 |

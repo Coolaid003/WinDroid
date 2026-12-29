@@ -689,8 +689,8 @@ bool signalled(const char16_t* event) {
         } else if (display().theme == 2 && (loader < 0 || kill(loader, 0) != 0)) {
             display().theme = 3;
         }
-        // At most about 120 frames a second.
-        if (!dirty.empty()) ::usleep(6000);
+        // Only pace legacy GDI composition; DWM flips are already paced by display_clock() (scanout.cpp).
+        if (!dirty.empty() && !display().flips) ::usleep(6000);
         ev->wait(seen, display().theme == 2 || display().services == 2 || logon > 0 ? 10 : unwritten && path ? 50 : 250);
     }
 }
