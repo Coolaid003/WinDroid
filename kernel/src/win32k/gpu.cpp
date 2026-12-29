@@ -243,10 +243,15 @@ static NTSTATUS unfit(Link& l, u32 lacks) {
     return st::SUCCESS;
 }
 
-// The process has just crashed: no lock of the session, and none to wait for.
+// The process has just crashed: only count a GPU loss if a Vulkan child actually died,
+// not when a Windows/.NET/XAML app throws an unrelated unhandled exception while pntgpu is healthy.
 void gpu_program_crashed() {
     std::unique_lock lk(g_mu, std::try_to_lock);
-    if (lk && !g_links.empty() && session_has(SLOT_GPU)) logf("[gpu] a program that draws with the GPU has crashed: loss %u of this session", ++session().losses);
+    if (!lk || g_links.empty() || !session_has(SLOT_GPU)) return;
+    bool died = false;
+    for (auto& [n, l] : g_links)
+        if (!l->alive()) died = true;
+    if (!died) logf("[gpu] a program that draws with the GPU has crashed, but pntgpu is still alive (not counted as a loss)");
 }
 
 NTSTATUS gpu_escape(Escape& e) {

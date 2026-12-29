@@ -163,6 +163,8 @@ void init_device() {
     if (want("VK_KHR_maintenance5")) chain(m5);
     VkPhysicalDeviceCustomBorderColorFeaturesEXT border{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT};
     if (want("VK_EXT_custom_border_color")) chain(border);
+    VkPhysicalDevice4444FormatsFeaturesEXT f4444{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_4444_FORMATS_FEATURES_EXT};
+    if (want("VK_EXT_4444_formats")) chain(f4444);
     vkGetPhysicalDeviceFeatures2(g_physical, &f);
     if (has_xfb) {
         VkPhysicalDeviceTransformFeedbackPropertiesEXT xp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_PROPERTIES_EXT};
