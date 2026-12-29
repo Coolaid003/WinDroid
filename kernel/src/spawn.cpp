@@ -4,7 +4,6 @@
 #include <signal.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
-#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -185,12 +184,10 @@ char** g_environment = nullptr;        // what children start with, as it was wh
 int g_ctl = -1;                        // in a child: the control socket to the parent
 
 // Closes every descriptor from `lowest` up, but not the session's.
-void close_from(int lowest) {
+void close_from(int lowest, bool session_too = false) {
     using win32k::kSessionFd, win32k::kSessionFdEnd;
-    if (syscall(SYS_close_range, lowest, kSessionFd - 1, 0) == 0 && syscall(SYS_close_range, kSessionFdEnd, ~0u, 0) == 0)
-        return;
     for (int fd = lowest; fd < 1024; ++fd)
-        if (fd < kSessionFd || fd >= kSessionFdEnd) ::close(fd);
+        if (session_too || fd < kSessionFd || fd >= kSessionFdEnd) ::close(fd);
 }
 
 // From here to exec: in a child of a process that may have more threads. Nothing but system calls.
@@ -221,7 +218,7 @@ std::string gpu_program() {
     int n = static_cast<int>(fds.size());
     for (int& fd : fds) fd = fcntl(fd, F_DUPFD_CLOEXEC, 200);
     for (int k = 0; k < n; ++k) dup2(fds[k], k);
-    syscall(SYS_close_range, n, ~0u, 0);
+    close_from(n, true);
     sigset_t none;
     sigemptyset(&none);
     sigprocmask(SIG_SETMASK, &none, nullptr);

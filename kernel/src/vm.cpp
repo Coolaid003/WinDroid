@@ -22,6 +22,15 @@
 
 namespace pn {
 
+void* map_exactly(u64 at, size_t size, int prot, int flags, int fd, off_t offset) {
+    void* want = reinterpret_cast<void*>(at);
+    void* p = mmap(want, size, prot, flags | MAP_FIXED_NOREPLACE, fd, offset);
+    if (p == MAP_FAILED || p == want) return p;
+    munmap(p, size);
+    errno = EEXIST;
+    return MAP_FAILED;
+}
+
 AddressSpace& AddressSpace::get() {
     static AddressSpace as;
     return as;
@@ -52,14 +61,13 @@ void AddressSpace::init() {
     // Phones often give user space 39 bits (512 GB); desktops and boards give 47 or 48.
     for (int bits = 47; bits >= 36; --bits) {
         u64 probe = (1ull << bits) - 2 * kPage;
-        void* p = mmap(reinterpret_cast<void*>(probe), kPage, PROT_NONE,
-                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+        void* p = map_exactly(probe, kPage, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (p != MAP_FAILED) {
             munmap(p, kPage);
             limit_ = 1ull << bits;
             break;
         }
-        if (errno == EEXIST) {  // occupied but valid
+        if (errno == EEXIST && msync(reinterpret_cast<void*>(probe), kPage, MS_ASYNC) == 0) {  // occupied but valid
             limit_ = 1ull << bits;
             break;
         }
@@ -180,8 +188,7 @@ static u64 zero_bits_limit(u64 zero_bits, u64 limit) {
 }
 
 static void* host_reserve(u64 base, u64 size) {
-    return mmap(reinterpret_cast<void*>(base), size, PROT_NONE,
-                MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+    return map_exactly(base, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 }
 
 // The placeholder that is exactly there.
@@ -554,25 +561,24 @@ NTSTATUS AddressSpace::map_view(u64& base, u64 size, u32 type, u32 prot, int fd,
                                 std::shared_ptr<Section> section, u64 zero_bits, u64 committed) {
     std::lock_guard lk(mu_);
     u64 len = align_up(size, kPage);
-    int flags = (shared ? MAP_SHARED : MAP_PRIVATE) | MAP_FIXED_NOREPLACE | (fd < 0 ? MAP_ANONYMOUS : 0);
+    int flags = (shared ? MAP_SHARED : MAP_PRIVATE) | (fd < 0 ? MAP_ANONYMOUS : 0);
     u64 start = base;
     if (type & MEM_REPLACE_PLACEHOLDER) {
         type &= ~MEM_REPLACE_PLACEHOLDER;
         if (!placeholder_at(start, len)) return st::CONFLICTING_ADDRESSES;
-        flags = (flags & ~MAP_FIXED_NOREPLACE) | MAP_FIXED;
-        if (mmap(reinterpret_cast<void*>(start), len, host_prot(prot), flags, fd, offset) == MAP_FAILED)
+        if (mmap(reinterpret_cast<void*>(start), len, host_prot(prot), flags | MAP_FIXED, fd, offset) == MAP_FAILED)
             return to_placeholder(start, len), st::NO_MEMORY;
     } else if (start) {
         if (start & (kAllocationGranularity - 1)) return st::MAPPED_ALIGNMENT;
         if (!range_free(start, len)) return st::CONFLICTING_ADDRESSES;
-        if (mmap(reinterpret_cast<void*>(start), len, host_prot(prot), flags, fd, offset) == MAP_FAILED)
+        if (map_exactly(start, len, host_prot(prot), flags, fd, static_cast<off_t>(offset)) == MAP_FAILED)
             return st::CONFLICTING_ADDRESSES;
     } else {
         u64 lim = zero_bits_limit(zero_bits, limit_ - kAllocationGranularity);
         for (int tries = 0;; ++tries) {
             start = find_free(len, 0, lim, 0, false);
             if (!start) return st::NO_MEMORY;
-            if (mmap(reinterpret_cast<void*>(start), len, host_prot(prot), flags, fd, offset) != MAP_FAILED) break;
+            if (map_exactly(start, len, host_prot(prot), flags, fd, static_cast<off_t>(offset)) != MAP_FAILED) break;
             if (errno == EACCES) return st::ACCESS_DENIED;  // to write into a file that is only open to read
             if (tries > 4) return st::NO_MEMORY;
             reload_host_ranges();
