@@ -127,12 +127,68 @@ static Text file_uri_of(const Text& file) {
     }
     return text_of(uri);
 }
-static HRESULT do_add_package(IPackageManager* manager, const Text& file, Text* error_out = nullptr) {
+static HRESULT do_add_package(IPackageManager* manager, const Text& file, Text* error_out = nullptr, DeploymentOptions options = (DeploymentOptions)0) {
     auto address = ask(statics<IUriRuntimeClassFactory>(u"Windows.Foundation.Uri"), &IUriRuntimeClassFactory::CreateUri, file_uri_of(file).h);
     if (!address) return (HRESULT)0x80070057;
-    auto operation = ask(manager, &IPackageManager::AddPackageAsync, address.p, nullptr, (DeploymentOptions)0); if (!operation) return E_FAIL;
+    auto operation = ask(manager, &IPackageManager::AddPackageAsync, address.p, nullptr, options); if (!operation) return E_FAIL;
     HRESULT hr = wait(operation); Ref<IDeploymentResult> result;
     if (hr < 0 && operation->GetResults(result.out()) >= 0 && result) {
+        Text err = ask(result, &IDeploymentResult::get_ErrorText);
+        tell(err);
+        if (error_out) *error_out = err;
+    }
+    return hr;
+}
+// Verified against Windows 10 Mobile 15254 AppXDeploymentClient.dll (ARM64):
+//   RuntimeClass: Windows.Management.Deployment.Internal.PackageManagerInternal
+//   IID (ProxyFileInfo[3] at 0x1800191a0): {cebcd84d-1a8e-4846-9fd3-e6c1a715965e}
+//   Vtable 0x180008170 slot 18 (0x180038260): AddPackageAsync(packageUri, dependencyPackageUris,
+//     deploymentOptionsInternal, priority, targetVolume, correlationVector, &asyncOp)
+//   DeploymentOptionsInternal bit 15 (0x8000): AllowUnsigned (allowed mask 0x0e7c8171 at 0x18004d7d8,
+//     checked in AppXDeploymentServer.dll 0x18014d814: tbz w0, #0xf)
+struct IDeployAsyncOp : IInspectable {
+    virtual HRESULT put_Progress(void*) = 0;
+    virtual HRESULT get_Progress(void**) = 0;
+    virtual HRESULT put_Completed(void*) = 0;
+    virtual HRESULT get_Completed(void**) = 0;
+    virtual HRESULT GetResults(IDeploymentResult**) = 0;
+};
+struct IPackageManagerInternal : IInspectable {
+    static constexpr GUID iid{0xcebcd84d, 0x1a8e, 0x4846, {0x9f, 0xd3, 0xe6, 0xc1, 0xa7, 0x15, 0x96, 0x5e}};
+    virtual HRESULT _slot06() = 0;
+    virtual HRESULT _slot07() = 0;
+    virtual HRESULT _slot08() = 0;
+    virtual HRESULT _slot09() = 0;
+    virtual HRESULT _slot10() = 0;
+    virtual HRESULT _slot11() = 0;
+    virtual HRESULT _slot12() = 0;
+    virtual HRESULT _slot13() = 0;
+    virtual HRESULT _slot14() = 0;
+    virtual HRESULT _slot15() = 0;
+    virtual HRESULT _slot16() = 0;
+    virtual HRESULT _slot17() = 0;
+    virtual HRESULT AddPackageAsync(
+        IUriRuntimeClass* packageUri,
+        IIterable<IUriRuntimeClass*>* dependencyPackageUris,
+        u32 deploymentOptionsInternal,
+        u32 priority,
+        void* targetVolume,
+        HSTRING correlationVector,
+        IDeployAsyncOp** out) = 0;
+};
+static constexpr u32 kDeployAllowUnsigned = 0x8000u;
+
+static HRESULT do_add_package_unsigned(const Text& file, Text* error_out = nullptr) {
+    auto address = ask(statics<IUriRuntimeClassFactory>(u"Windows.Foundation.Uri"), &IUriRuntimeClassFactory::CreateUri, file_uri_of(file).h);
+    if (!address) return (HRESULT)0x80070057;
+    auto internal = create<IPackageManagerInternal>(u"Windows.Management.Deployment.Internal.PackageManagerInternal");
+    if (!internal) return (HRESULT)0x80040154;
+    Ref<IDeployAsyncOp> op;
+    HRESULT hr = internal->AddPackageAsync(address.p, nullptr, kDeployAllowUnsigned, 0, nullptr, nullptr, op.out());
+    if (hr < 0 || !op) return hr < 0 ? hr : E_FAIL;
+    hr = wait(op.p);
+    Ref<IDeploymentResult> result;
+    if (hr < 0 && op->GetResults(result.out()) >= 0 && result) {
         Text err = ask(result, &IDeploymentResult::get_ErrorText);
         tell(err);
         if (error_out) *error_out = err;
@@ -516,9 +572,14 @@ static void write_sideload_result(const Text& msg) {
 
 static void enable_sideload_unlock() {
     static const char16_t kUnlock[] = u"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AppModelUnlock";
-    u32 one = 1;
+    static const char16_t kPolicy[] = u"SOFTWARE\\Microsoft\\PolicyManager\\current\\device\\ApplicationManagement";
+    static const char16_t kDevReg[] = u"SOFTWARE\\Microsoft\\DeviceReg\\Install";
+    u32 one = 1, max_apps = 0x7FFFFFFFu;
     RegSetKeyValueW(kMachine, kUnlock, u"AllowDevelopmentWithoutDevLicense", 4, &one, 4);
     RegSetKeyValueW(kMachine, kUnlock, u"AllowAllTrustedApps", 4, &one, 4);
+    RegSetKeyValueW(kMachine, kPolicy, u"AllowDeveloperUnlock", 4, &one, 4);
+    RegSetKeyValueW(kMachine, kPolicy, u"AllowAllTrustedApps", 4, &one, 4);
+    RegSetKeyValueW(kMachine, kDevReg, u"MaxUnsignedApp", 4, &max_apps, 4);
 }
 
 static int sideload_as_system() {
@@ -567,7 +628,21 @@ static int sideload_as_user() {
         return 1;
     }
     Text err;
-    HRESULT hr = do_add_package(manager, path, &err);
+    HRESULT hr = do_add_package(manager, path, &err, (DeploymentOptions)0);
+    if (hr == (HRESULT)0x80073CFF) {
+        // Unsigned .xap / .appx (PackageOrigin::DeveloperUnsigned) needs DeploymentOptionsInternal::AllowUnsigned (0x8000).
+        tell(Text(u"retrying unsigned package via PackageManagerInternal(AllowUnsigned): ") + path);
+        Text err2;
+        HRESULT hr2 = do_add_package_unsigned(path, &err2);
+        if (hr2 >= 0) {
+            hr = hr2;
+            err = Text();
+        } else {
+            tell(Text(u"PackageManagerInternal(AllowUnsigned) returned ") + hex((u32)hr2));
+            hr = hr2;
+            if (err2.size()) err = err2;
+        }
+    }
     if (hr >= 0) {
         tell(Text(u"sideloaded ") + path);
         write_sideload_result(u"OK\n");
