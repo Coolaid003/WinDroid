@@ -32,6 +32,7 @@
 #include "../log.hpp"
 #include "../syscall.hpp"
 #include "../vm.hpp"
+#include "aot.hpp"
 #include "wow.hpp"
 
 extern "C" {
@@ -86,6 +87,7 @@ struct Memory final : jit::UserCallbacks {
     u32 page = ~0u, changes = 0;  // the last page that code was read from
 
     std::optional<u32> MemoryReadCode(u32 at) override;
+    bool LookupAotBlock(u64 location, jit::AotBlockView& out) override;
     // Translated code reads and writes memory itself, and is left if that faults (fault()).
     [[noreturn]] static void never() { fatal("[wow64] translated code asks for a memory access"); }
     u8 MemoryRead8(u32) override { never(); }
@@ -147,6 +149,7 @@ struct Cpu {
     std::shared_ptr<System> system = std::make_shared<System>();
     std::unique_ptr<jit::Jit> jit;
     std::atomic<u64> stays{0};
+    u64 aot_last_recorded = 0;
     int index;
 
     explicit Cpu(int i) : index(i) {
@@ -163,9 +166,12 @@ struct Cpu {
         c.recompile_on_fastmem_failure = false;
         c.leave_on_fastmem_failure = true;
         c.check_halt_on_memory_access = true;  // the registers are right at every access that faults
+        c.inline_windows_cp15 = true;
         const u64 has = getauxval(AT_HWCAP);  // what the kernel tells programs is of this too (ProcessorFeatures)
         c.host = {!!(has & HWCAP_CRC32), !!(has & HWCAP_AES), !!(has & HWCAP_PMULL), !!(has & HWCAP_SHA1), !!(has & HWCAP_SHA2)};
         jit = std::make_unique<jit::Jit>(c);
+        aot_set_abi_hash(jit->AotAbiHash());
+        jit->SetAotRecording(aot_enabled());
     }
 };
 
@@ -202,21 +208,29 @@ Cpu* take_cpu_of(int limit) {
 }
 
 Cpu* take_cpu() {
-    static std::atomic<int> allowed{std::clamp(static_cast<int>(sysconf(_SC_NPROCESSORS_ONLN)), 2, kCpus)};
+    static const int kHostCpus = std::clamp(static_cast<int>(sysconf(_SC_NPROCESSORS_ONLN)), 2, kCpus);
+    // Start with 4 translators on 8 GB+ phones (UI + composition + WARP + worker run without contention,
+    // while AOT mmap avoids duplicate JIT work). Scales up quickly under sustained CPU load.
+    static std::atomic<int> allowed{[] {
+        const char* env = std::getenv("POCKETNT_WOW_CPUS");
+        if (env && *env) return std::clamp(std::atoi(env), 1, kCpus);
+        return std::min(4, kHostCpus);
+    }()};
     if (Cpu* cpu = take_cpu_of(allowed.load())) return cpu;
-    constexpr u64 kPatience = 50'000'000;  // ns in which nobody has given one back
     if (g_waiting.fetch_add(1) == 0) g_moved.store(now_ns());
     Cpu* cpu;
     for (;;) {
         const u32 seen = g_given_back.load();
-        if ((cpu = take_cpu_of(allowed.load()))) break;
+        const int cur = allowed.load();
+        if ((cpu = take_cpu_of(cur))) break;
+        const u64 patience = cur < kHostCpus ? 15'000'000ull : 50'000'000ull;  // 15 ms up to host cores, 50 ms beyond
         u64 moved = g_moved.load();
         const u64 now = now_ns(), waited = now > moved ? now - moved : 0;
-        if (waited >= kPatience) {
+        if (waited >= patience) {
             if (g_moved.compare_exchange_strong(moved, now) && allowed.load() < kCpus) allowed.fetch_add(1);
             continue;
         }
-        timespec rest{0, static_cast<long>(kPatience - waited)};
+        timespec rest{0, static_cast<long>(patience - waited)};
         syscall(SYS_futex, &g_given_back, FUTEX_WAIT_PRIVATE, seen, &rest, nullptr, 0);
     }
     g_waiting.fetch_sub(1);
@@ -247,6 +261,16 @@ std::optional<u32> Memory::MemoryReadCode(u32 at) {
     page = ~0u;
     t_stay->no_code = false;
     return std::nullopt;
+}
+
+bool Memory::LookupAotBlock(u64 location, jit::AotBlockView& out) {
+    if (!aot_lookup_block(location, out)) return false;
+    const u32 pc = static_cast<u32>(location);
+    const u32 first_page = pc >> 12;
+    const u32 last_page = (pc + std::max<u32>(out.guest_size, 1) - 1) >> 12;
+    for (u32 pg = first_page; pg <= last_page; ++pg)
+        g_code_pages[pg >> 6].fetch_or(1ull << (pg & 63), std::memory_order_relaxed);
+    return true;
 }
 
 void Memory::ExceptionRaised(u32 pc, jit::Exception e) {
@@ -372,7 +396,9 @@ Left stay(Stay& s, ucontext_t* uc) {
     s.cpu = take_cpu();
     jit::Jit& j = *s.cpu->jit;
     s.cpu->stays.fetch_add(1, std::memory_order_relaxed);
-    s.cpu->system->thread = static_cast<u32>(t_self->teb + kTeb32);
+    const u32 teb32_addr = static_cast<u32>(t_self->teb + kTeb32);
+    s.cpu->system->thread = teb32_addr;
+    j.SetTpidrurw(teb32_addr);
     load(j, uc, fp);
     t_stay = &s;
     std::atomic_signal_fence(std::memory_order_seq_cst);
@@ -398,6 +424,22 @@ Left stay(Stay& s, ucontext_t* uc) {
     t_stay = nullptr;
     std::atomic_signal_fence(std::memory_order_seq_cst);
     j.ClearHalt(HaltReason::UserDefined1 | HaltReason::UserDefined2);
+    if (aot_enabled()) {
+        const auto as = j.GetAotStats();
+        const u64 rec = as.recorded_blocks;
+        if (rec >= s.cpu->aot_last_recorded + 128) {
+            s.cpu->aot_last_recorded = rec;
+            aot_submit_blocks(j.DrainRecordedAotBlocks());
+        }
+        static std::atomic<bool> logged_once{false};
+        if (s.cpu->index == 0 && as.loaded_blocks + j.Done().blocks >= 8000 && !logged_once.exchange(true)) {
+            const auto w = j.Done();
+            const std::string app = narrow(process().image_path.substr(process().image_path.find_last_of(u'\\') + 1));
+            logf("[aot] %s: %llu aot hits (%llu KB), %llu jit misses (%llu ms)", app.c_str(),
+                 static_cast<unsigned long long>(as.loaded_blocks), static_cast<unsigned long long>(as.loaded_bytes >> 10),
+                 static_cast<unsigned long long>(w.blocks), static_cast<unsigned long long>(w.nanoseconds / 1000000));
+        }
+    }
     give_back(s.cpu);
     return how;
 }
@@ -491,8 +533,9 @@ bool fault(ucontext_t* uc, const ExceptionRecord& rec) {
 
 // ---- code that changes ----
 
-void code_changed(u64 start, u64 size) {
+void code_changed(u64 start, u64 size, bool aot_invalidate) {
     if (!active() || start >= 1ull << 32 || !size) return;
+    if (aot_invalidate) aot_invalidate_range(start, size);
     const u64 end = std::min<u64>(start + size, 1ull << 32);
     bool any = false;
     for (u64 page = start >> 12, last = (end - 1) >> 12; page <= last;) {
@@ -515,13 +558,17 @@ void code_changed(u64 start, u64 size) {
 }
 
 void log_engine() {
+    aot_flush();
     u32 pages = 0;
     for (auto& w : g_code_pages) pages += static_cast<u32>(__builtin_popcountll(w.load()));
     for (auto& p : g_cpus)
         if (Cpu* cpu = p.load()) {
             const auto w = cpu->jit->Done();
-            logf("[wow64] translator %d: entered %llu times, %llu blocks in %llu ms, %llu KB, emptied %llu times", cpu->index, (unsigned long long)cpu->stays.load(),
-                 (unsigned long long)w.blocks, (unsigned long long)w.nanoseconds / 1000000, (unsigned long long)w.bytes >> 10,
+            const auto as = cpu->jit->GetAotStats();
+            logf("[wow64] translator %d: entered %llu times, %llu aot hits (%llu KB), %llu jit blocks in %llu ms, %llu KB, emptied %llu times",
+                 cpu->index, (unsigned long long)cpu->stays.load(), (unsigned long long)as.loaded_blocks,
+                 (unsigned long long)as.loaded_bytes >> 10, (unsigned long long)w.blocks,
+                 (unsigned long long)w.nanoseconds / 1000000, (unsigned long long)w.bytes >> 10,
                  (unsigned long long)w.cleared);
         }
     logf("[wow64] of %u pages of code", pages);

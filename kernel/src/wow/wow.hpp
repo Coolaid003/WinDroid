@@ -70,7 +70,7 @@ bool in_guest_access(u64 pc);  // the kernel touches the program's memory there 
 // The 32-bit code of this thread did this. False if there is none.
 bool fault(ucontext_t* uc, const ExceptionRecord& rec);
 // This memory has gone, or may have other code in it now.
-void code_changed(u64 start, u64 size);
+void code_changed(u64 start, u64 size, bool aot_invalidate = true);
 // For the log: how many there are, the memory they take, and the blocks of code in them.
 void log_engine();
 
