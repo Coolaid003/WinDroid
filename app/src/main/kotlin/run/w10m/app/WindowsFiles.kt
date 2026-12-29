@@ -17,6 +17,13 @@ import java.io.IOException
  * Works on every Android device, including OEM ROMs whose system Files app hides third-party `DocumentsProvider` roots.
  */
 class WindowsFiles(private val context: Context, private val windows: Windows) {
+    private val prefs = context.getSharedPreferences("choices", Context.MODE_PRIVATE)
+
+    /** Whether Developer mode (sideloading) is enabled on the Files & apps page. Off by default. */
+    var developerMode: Boolean
+        get() = prefs.getBoolean("developer_mode", false)
+        set(on) = prefs.edit().putBoolean("developer_mode", on).apply()
+
     data class InstallSummary(
         val succeeded: List<String>,
         val failed: List<Pair<String, String>>,

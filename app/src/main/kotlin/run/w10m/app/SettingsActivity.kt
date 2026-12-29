@@ -319,7 +319,11 @@ class SettingsActivity : Activity() {
         filesListContainer = look.column()
         return page(Page.FILES, filesBar) {
             heading(R.string.files_section_apps, first = true)
-            addView(look.text(13f, look.soft).apply { setText(R.string.files_apps_about) }, look.full(8))
+            toggle(R.string.files_dev_mode, R.string.files_dev_mode_about, winFiles.developerMode) { on ->
+                winFiles.developerMode = on
+                showFiles()
+            }
+            addView(look.text(13f, look.soft).apply { setText(R.string.files_apps_about) }, look.full(10))
             addView(filesStatus, look.full(10))
             addView(installAppButton, look.own(12))
             heading(R.string.files_section_transfer)
@@ -334,15 +338,17 @@ class SettingsActivity : Activity() {
     private fun showFiles() {
         val ready = winFiles.publicRoot() != null
         val running = session.state == Session.State.Running
+        val devOn = winFiles.developerMode
         filesBar.showIf(filesBusy)
         if (!filesBusy) {
             filesStatus.text = when {
                 !ready -> getString(R.string.files_no_windows)
+                !devOn -> getString(R.string.files_dev_mode_required)
                 running -> getString(R.string.files_ready_running)
                 else -> getString(R.string.files_ready_offline)
             }
         }
-        installAppButton.isEnabled = ready && !filesBusy
+        installAppButton.isEnabled = ready && devOn && !filesBusy
         importFilesButton.isEnabled = ready && !filesBusy
         folderButton.isEnabled = ready && !filesBusy
         openFilesButton.isEnabled = ready && session.windows.firstStart() == Windows.FirstStart.DONE
@@ -400,7 +406,9 @@ class SettingsActivity : Activity() {
         val actions = mutableListOf<Pair<String, () -> Unit>>()
         if (isPkg) {
             actions += getString(R.string.files_action_install) to {
-                if (session.state == Session.State.Running) {
+                if (!winFiles.developerMode) {
+                    Ask(this, file.name, getString(R.string.files_dev_mode_required), no = null).show()
+                } else if (session.state == Session.State.Running) {
                     runInstallPackages(listOf(file))
                 } else {
                     Ask(this, file.name, getString(R.string.files_start_to_install), no = null).show()
@@ -489,8 +497,13 @@ class SettingsActivity : Activity() {
                 }
                 val packages = imported.filter { WindowsFiles.isAppPackage(it.name) }
                 if (installAfter && packages.isNotEmpty() && session.state == Session.State.Running) {
-                    val summary = winFiles.installPackages(session, packages) { idx, total, name ->
-                        main.post { if (!isDestroyed) filesStatus.text = getString(R.string.files_installing, idx + 1, total, name) }
+                    val summary = try {
+                        winFiles.installPackages(session, packages) { idx, total, name ->
+                            main.post { if (!isDestroyed) filesStatus.text = getString(R.string.files_installing, idx + 1, total, name) }
+                        }
+                    } finally {
+                        // Always clean up temporary package files imported for installation, whether install succeeded or failed.
+                        packages.forEach { winFiles.deleteFile(it) }
                     }
                     main.post {
                         if (isDestroyed) return@post
@@ -500,13 +513,14 @@ class SettingsActivity : Activity() {
                         presentInstallSummary(summary)
                     }
                 } else {
+                    if (installAfter) packages.forEach { winFiles.deleteFile(it) }
                     main.post {
                         if (isDestroyed) return@post
                         filesBusy = false
                         selectedFolder = folder
                         showFiles()
                         val msg = if (installAfter && packages.isNotEmpty()) {
-                            getString(R.string.files_copied_offline_apps, imported.size, folder)
+                            getString(R.string.files_windows_not_running)
                         } else {
                             getString(R.string.files_copied_done, imported.size, folder)
                         }

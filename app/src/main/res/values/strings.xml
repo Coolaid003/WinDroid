@@ -114,6 +114,9 @@
     <string name="settings_view_logs">Logs</string>
     <string name="settings_files">Files &amp; apps</string>
     <string name="files_section_apps">Install Windows apps</string>
+    <string name="files_dev_mode">Developer mode</string>
+    <string name="files_dev_mode_about">Allow sideloading .appx, .appxbundle, and .xap packages (including unsigned apps)</string>
+    <string name="files_dev_mode_required">Turn on Developer mode above to sideload app packages.</string>
     <string name="files_apps_about">Select one or more .appx, .appxbundle, or .xap packages from Android storage to copy into Downloads and install directly into Windows. Dependencies (such as VCLibs) are ordered first when selected together.</string>
     <string name="files_install_app">Install app package</string>
     <string name="files_section_transfer">Transfer files</string>
