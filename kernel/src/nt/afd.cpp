@@ -633,6 +633,13 @@ NTSTATUS connect_to(const Io& io, const std::shared_ptr<Endpoint>& ep, u64 addre
         if (!begun) {
             begun = true;
             ep->connect_status = 0;
+            if (ep->stream() && a.ss_family == AF_INET6) {
+                const auto& v6 = reinterpret_cast<const sockaddr_in6&>(a).sin6_addr;
+                if (!IN6_IS_ADDR_LOOPBACK(&v6) && !IN6_IS_ADDR_V4MAPPED(&v6)) {
+                    int syncnt = 3;  // ~7s fail-fast on black-holed IPv6 instead of 127s Linux default
+                    setsockopt(ep->fd, IPPROTO_TCP, TCP_SYNCNT, &syncnt, sizeof syncnt);
+                }
+            }
             if (offline(&a) || ::connect(ep->fd, reinterpret_cast<sockaddr*>(&a), len) != 0) {
                 if (errno == EINPROGRESS) {
                     ep->connecting = true;
