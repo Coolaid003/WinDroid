@@ -230,6 +230,28 @@ bool end_helper() {
     return false;
 }
 
+// Reads MemTotal and MemAvailable (in MiB) from /proc/meminfo for Lumia-style memory-pressure eviction.
+bool read_meminfo_mb(u64& total_mb, u64& avail_mb) {
+    int fd = ::open("/proc/meminfo", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    char buf[1024];
+    const ssize_t n = ::read(fd, buf, sizeof buf - 1);
+    ::close(fd);
+    if (n <= 0) return false;
+    buf[n] = 0;
+    u64 total_kb = 0, avail_kb = 0;
+    for (const char* p = buf; *p;) {
+        if (std::strncmp(p, "MemTotal:", 9) == 0) total_kb = std::strtoull(p + 9, nullptr, 10);
+        else if (std::strncmp(p, "MemAvailable:", 13) == 0) avail_kb = std::strtoull(p + 13, nullptr, 10);
+        const char* nl = std::strchr(p, '\n');
+        p = nl ? nl + 1 : p + std::strlen(p);
+    }
+    if (!total_kb || !avail_kb) return false;
+    total_mb = total_kb >> 10;
+    avail_mb = avail_kb >> 10;
+    return true;
+}
+
 // The processes that the app has started before us, for Android to end first (POCKETNT_CANARY).
 struct Canary {
     i32 pid;
@@ -321,7 +343,25 @@ void watch() {
         logf("[process] BUDGET: Android has begun to end processes of the app, from now on %d", s.limit.load());
     }
     if (s.limit && win32k::session_has(win32k::SLOT_KE)) look_at_helpers();
-    if (const int most = s.keep; most && win32k::session_has(win32k::SLOT_KE)) keep_only(static_cast<size_t>(most));
+    if (win32k::session_has(win32k::SLOT_KE)) {
+        if (const int most = s.keep; most > 0) {
+            keep_only(static_cast<size_t>(most));
+        } else {
+            // Lumia-native background behavior: keep suspended apps & background tasks alive in RAM,
+            // and only evict the oldest suspended app when real available RAM drops below the safety floor.
+            u64 total_mb = 0, avail_mb = 0;
+            if (read_meminfo_mb(total_mb, avail_mb)) {
+                const u64 low_mb = std::clamp<u64>(total_mb / 10, 512, 1536);
+                if (avail_mb < low_mb) {
+                    if (end_one(false)) {
+                        logf("[process] MEMORY: low MemAvailable (%llu/%llu MB < %llu MB), evicted oldest suspended app",
+                             static_cast<unsigned long long>(avail_mb), static_cast<unsigned long long>(total_mb),
+                             static_cast<unsigned long long>(low_mb));
+                    }
+                }
+            }
+        }
+    }
     // Some may have been started over the budget, and an app suspended since.
     while (win32k::session_has(win32k::SLOT_KE)) {
         {

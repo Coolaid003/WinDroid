@@ -38,7 +38,7 @@ void post_dispatch(u64 window);
 // ---- shared memory ------------------------------------------------------------------------
 
 constexpr u64 kSessionBase = 0x3000000000ull;
-constexpr u64 kSessionSize = 768ull << 20;
+constexpr u64 kSessionSize = 1536ull << 20;
 inline bool in_session(u64 p) { return p >= kSessionBase && p < kSessionBase + kSessionSize; }
 
 u64 shm_alloc(u64 size);  // zeroed, 16-byte aligned; whole pages for large blocks
