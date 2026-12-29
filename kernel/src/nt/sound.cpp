@@ -186,14 +186,17 @@ void sound_init() {
     // Re-announce persisted Render SWD\MMDEVAPI endpoints from the registry. AudioEndpointBuilder only calls
     // SwDeviceCreate on first-ever creation, while MMDevices\Audio\Render\* persists across reboots; without this,
     // PhoneAudioSes / MMDevAPI / XAudio2 fail with ERROR_NOT_FOUND (0x80070490) on subsequent sessions.
-    constexpr Guid kAudioRenderInterface = guid("e6327cad-dcec-4949-ae8a-991e976a79d2");
-    constexpr Key kDeviceDesc = {guid("a45c254e-df1c-4efd-8020-67d146a850e0"), 2};
-    constexpr Key kIfFriendlyName = {guid("026e516e-b814-414b-83cd-856d6fef4822"), 2};
-    constexpr Key kEndpointId = {guid("9c119480-ddc2-4954-a150-5bd240d454ad"), 0};
-    constexpr Key kFormFactor = {guid("1da5d803-d492-4edd-8c23-e0c0ffee7f0e"), 0};
-    constexpr Key kIconPath = {guid("259abffc-50a7-47ce-af08-68c9a7d73366"), 12};
-    constexpr Key kInLocalMachine = {guid("78c34fc8-104a-4aca-9ea4-524d52996e57"), 90};
-    constexpr Key kIsDefault = {guid("a8b865dd-2e3d-4094-ad97-e593a70c75d6"), 17};
+    // announce() leaves owner == 0, so if AudioEndpointBuilder later calls SwDeviceCreate for the same id,
+    // devices::create() and register_interface() adopt and update the existing objects without collision.
+    // GUIDs/PIDs below are standard Windows SDK (mmdeviceapi.h / devpkey.h) keys, verified in AudioEndpointBuilder.dll.
+    constexpr Guid kAudioRenderInterface = guid("e6327cad-dcec-4949-ae8a-991e976a79d2");  // DEVINTERFACE_AUDIO_RENDER
+    constexpr Key kDeviceDesc = {guid("a45c254e-df1c-4efd-8020-67d146a850e0"), 2};        // DEVPKEY_Device_DeviceDesc
+    constexpr Key kIfFriendlyName = {guid("026e516e-b814-414b-83cd-856d6fef4822"), 2};    // DEVPKEY_DeviceInterface_FriendlyName
+    constexpr Key kEndpointId = {guid("9c119480-ddc2-4954-a150-5bd240d454ad"), 0};        // PKEY_AudioEndpoint_Id
+    constexpr Key kFormFactor = {guid("1da5d803-d492-4edd-8c23-e0c0ffee7f0e"), 0};        // PKEY_AudioEndpoint_FormFactor
+    constexpr Key kIconPath = {guid("259abffc-50a7-47ce-af08-68c9a7d73366"), 12};         // PKEY_DeviceClass_IconPath
+    constexpr Key kInLocalMachine = {guid("78c34fc8-104a-4aca-9ea4-524d52996e57"), 90};   // PKEY_Devices_InLocalMachineContainer
+    constexpr Key kGenericDriverInstalled = {guid("a8b865dd-2e3d-4094-ad97-e593a70c75d6"), 17};  // DEVPKEY_Device_GenericDriverInstalled
     auto str_bytes = [](const std::u16string& s) {
         std::vector<u8> v(s.size() * 2 + 2, 0);
         std::memcpy(v.data(), s.data(), s.size() * 2);
@@ -208,7 +211,7 @@ void sound_init() {
     };
     const std::vector<u8> dev_true = {0xFF};
     struct SavedRender {
-        std::u16string dev_id, ep_id, desc, icon;
+        std::u16string dev_id, ep_id, desc, adapter, icon;
         u32 form_factor = 1;
     };
     std::vector<SavedRender> saved_renders;
@@ -220,6 +223,11 @@ void sound_init() {
             for (const auto& k : render->kids) {
                 if (k->deleted) continue;
                 reg_load(*k);
+                if (const RegValue* ds = reg_value(*k, u"DeviceState"); ds && ds->type == reg::REG_DWORD && ds->data.size() >= 4) {
+                    u32 state = 0;
+                    std::memcpy(&state, ds->data.data(), 4);
+                    if (state == 2) continue;  // skip explicitly disabled (DEVICE_STATE_DISABLED) endpoints
+                }
                 RegNode* props = reg_child(*k, u"Properties");
                 if (!props) continue;
                 reg_load(*props);
@@ -230,6 +238,8 @@ void sound_init() {
                 r.ep_id = dev_id.substr(std::size(u"SWD\\MMDEVAPI\\") - 1);
                 r.desc = read_reg_str(reg_value(*props, u"{a45c254e-df1c-4efd-8020-67d146a850e0},2"));
                 if (r.desc.empty()) r.desc = u"Speakers";
+                r.adapter = read_reg_str(reg_value(*props, u"{b3f8fa53-0004-438e-9003-51a46e139bfc},6"));
+                if (r.adapter.empty()) r.adapter = name;
                 r.icon = read_reg_str(reg_value(*props, u"{259abffc-50a7-47ce-af08-68c9a7d73366},12"));
                 if (r.icon.empty()) r.icon = u"%windir%\\system32\\mmres.dll,-3010";
                 if (const RegValue* ff = reg_value(*props, u"{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},0"); ff && ff->data.size() >= 4)
@@ -239,7 +249,7 @@ void sound_init() {
         }
     }
     for (const SavedRender& r : saved_renders) {
-        const std::vector<u8> r_name = str_bytes(r.desc + u" (Phone)");
+        const std::vector<u8> r_name = str_bytes(r.desc + u" (" + r.adapter + u")");
         const std::vector<u8> r_desc = str_bytes(r.desc);
         const std::vector<u8> r_ep = str_bytes(r.ep_id);
         const std::vector<u8> r_icon = str_bytes(r.icon);
@@ -248,12 +258,12 @@ void sound_init() {
         announce(r.dev_id,
                  {{kFriendlyName, kTypeString, r_name}, {kDeviceDesc, kTypeString, r_desc},
                   {kIconPath, kTypeString, r_icon}, {kInLocalMachine, kTypeBoolean, dev_true},
-                  {kIsDefault, kTypeBoolean, dev_true}, {kFormFactor, kTypeUint32, r_ff},
+                  {kGenericDriverInstalled, kTypeBoolean, dev_true}, {kFormFactor, kTypeUint32, r_ff},
                   {kEndpointId, kTypeString, r_ep}},
                  kAudioRenderInterface, u"",
                  {{kFriendlyName, kTypeString, r_name}, {kIfFriendlyName, kTypeString, r_name},
                   {kDeviceDesc, kTypeString, r_desc}, {kIconPath, kTypeString, r_icon},
-                  {kInLocalMachine, kTypeBoolean, dev_true}, {kIsDefault, kTypeBoolean, dev_true},
+                  {kInLocalMachine, kTypeBoolean, dev_true}, {kGenericDriverInstalled, kTypeBoolean, dev_true},
                   {kFormFactor, kTypeUint32, r_ff}, {kEndpointId, kTypeString, r_ep}},
                  false);
     }

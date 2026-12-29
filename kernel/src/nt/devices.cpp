@@ -126,6 +126,8 @@ std::optional<Property> get(const Shared& sh, const Object& o, const Key& k) {
     for (const Stored& s : o.properties)
         if (s.key == k) return Property{k, s.type, {s.data.begin(), s.data.end()}};
     if (auto p = own_property(o, k)) return p;
+    // Windows DevQuery exposes parent device properties on interface objects, including built-in
+    // DEVPKEY_Device_* keys (e.g. Enumerator queried by MMDevAPI.dll, IsPresent, Status).
     if (o.kind == Kind::Interface && !o.device.empty()) {
         for (const Object& d : sh.objects) {
             if (d.kind == Kind::Device && same_name(d.id, o.device)) {

@@ -247,8 +247,11 @@ static NTSTATUS unfit(Link& l, u32 lacks) {
 // not when a Windows/.NET/XAML app throws an unrelated unhandled exception while pntgpu is healthy.
 void gpu_program_crashed() {
     std::unique_lock lk(g_mu, std::try_to_lock);
-    if (!lk || !session_has(SLOT_GPU)) return;
-    for (auto& [n, l] : g_links) l->alive();
+    if (!lk || g_links.empty() || !session_has(SLOT_GPU)) return;
+    bool died = false;
+    for (auto& [n, l] : g_links)
+        if (!l->alive()) died = true;
+    if (!died) logf("[gpu] a program that draws with the GPU has crashed, but pntgpu is still alive (not counted as a loss)");
 }
 
 NTSTATUS gpu_escape(Escape& e) {
