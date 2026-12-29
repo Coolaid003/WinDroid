@@ -37,6 +37,10 @@ scripts/check_tree.py
 Say what you ran and what you saw, on which phone or virtual machine, and what you could not test. If an AI wrote part of it, say
 which one.
 
+Claude reads each pull request and posts a review as `github-actions` (*WinDroid Bot*), again after a push. It is advice and can be
+wrong: answer it where it is, and the next round reads the answer. Drafts are left alone. The rules it goes by are in
+[.github/review/prompt.md](.github/review/prompt.md).
+
 ## Licence and sign-off
 
 WinDroid is under the GNU GPL, version 3 ([LICENSE](LICENSE)). You keep your copyright, and everyone receives your work under that
