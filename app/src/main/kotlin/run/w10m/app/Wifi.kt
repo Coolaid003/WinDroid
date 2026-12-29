@@ -30,6 +30,8 @@ import android.os.Handler
 class Wifi(private val context: Context) {
     /** On the main thread: the user looks at the networks, and has not been asked for the permission. The activity does that. */
     var onAsk: () -> Unit = {}
+    /** On the main thread: Windows asked to open Android's Wi-Fi panel to switch networks or enable Wi-Fi. */
+    var onPanel: () -> Unit = {}
     /** Whether that question is still open. */
     var asking = false
         private set
@@ -41,6 +43,7 @@ class Wifi(private val context: Context) {
     private val wifi = context.getSystemService(WifiManager::class.java)
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private var tell: ((String) -> Unit)? = null
+    private var sendRaw: ((String) -> Unit)? = null
     private var last = ""
     /** The user has said no: until the app starts anew they are not asked again. */
     private var refused = false
@@ -77,8 +80,9 @@ class Wifi(private val context: Context) {
     }
 
     /** Windows starts; `tell` brings it lines. */
-    fun begin(tell: (String) -> Unit) {
+    fun begin(tell: (String) -> Unit, sendRaw: (String) -> Unit = tell) {
         this.tell = tell
+        this.sendRaw = sendRaw
         last = ""
         val filter = IntentFilter(WifiManager.WIFI_STATE_CHANGED_ACTION)
         filter.addAction(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION)
@@ -91,6 +95,7 @@ class Wifi(private val context: Context) {
     fun end() {
         if (tell == null) return
         tell = null
+        sendRaw = null
         asking = false
         context.unregisterReceiver(broadcasts)
         networks?.let(connectivity::unregisterNetworkCallback)
@@ -104,9 +109,18 @@ class Wifi(private val context: Context) {
         if (yes && tell != null && used?.name == NAMELESS && allowed()) listen()
     }
 
-    /** `W look`, on a thread of the link: somebody looks at the list of networks in Windows. */
+    /** `W look` / `W panel`, on a thread of the link. */
     fun take(line: String) {
-        if (line == "W look") main.post(::look)
+        when (line) {
+            "W look" -> main.post(::look)
+            "W panel" -> main.post { onPanel() }
+        }
+    }
+
+    /** The user has come back from Android's Wi-Fi panel (or it could not be opened). */
+    fun panelClosed() {
+        sendRaw?.invoke("W back")
+        main.post(::say)
     }
 
     /** What the user has said to the question. */

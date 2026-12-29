@@ -168,7 +168,8 @@ void phone_adapters(std::vector<Interface>& all, const std::string& kind, const 
             if (i.name == "wlan0" && wlan.name.empty()) wlan.index = i.index;
             continue;
         }
-        Interface& a = wifi && (kind.empty() ? i.type == 71 : kind == "wifi") ? wlan : cable;
+        const bool on_wifi = wifi && wifi_is_joined() && (kind.empty() ? i.type == 71 : kind == "wifi");
+        Interface& a = on_wifi ? wlan : cable;
         if (!a.up || i.name == name) a.name = i.name, a.index = i.index, a.mtu = i.mtu;
         a.up |= i.up;
         if (i.gateway) a.gateway = true, a.gateway4 = i.gateway4;
@@ -191,7 +192,13 @@ std::vector<Interface> interfaces(bool every) {
         win32k::UserGuard g;
         std::sscanf(phone().network_line, "%15s %*d %d %63s", kind, &validated, name);
     }
-    const bool none = std::strcmp(kind, "none") == 0;
+    const bool blocked = windows_mobile() && !network_allowed_by_os();
+    const bool associating = windows_mobile() && wifi_is_associating();
+    const bool none = blocked || associating || std::strcmp(kind, "none") == 0;
+    if (blocked || associating) {
+        std::strcpy(kind, "none");
+        validated = 0;
+    }
     if (!none) find_gateway(all);
     if (windows_mobile()) phone_adapters(all, kind, std::strcmp(name, "-") == 0 ? "" : name, every || has_wifi_adapter());
     // Without a network an interface can still be up and have addresses (the operator's, for calls), but nothing that
