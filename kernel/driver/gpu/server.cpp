@@ -90,8 +90,9 @@ VkInstance g_instance;
 VkPhysicalDevice g_physical;
 VkDevice g_dev;
 VkQueue g_queue;
+u32 g_queue_family = 0;
 VkPhysicalDeviceMemoryProperties g_memory;
-bool g_custom_border = false, g_stream_queries = false;
+bool g_custom_border = false, g_stream_queries = false, g_has_maintenance5 = false;
 VkPhysicalDeviceProperties g_props;
 PFN_vkGetMemoryFdKHR p_fd;
 PFN_vkCmdBindTransformFeedbackBuffersEXT p_bind_xfb;
@@ -101,14 +102,20 @@ PFN_vkCmdDrawIndirectByteCountEXT p_draw_xfb;
 bool g_divisor = false, g_null = false, g_cube_arrays = false;
 std::string g_lacks, g_lacks_more;  // of what Direct3D 11.0 has to have: all, and what no program can do without
 
-u32 memory_type(u32 bits, VkMemoryPropertyFlags want, VkMemoryPropertyFlags avoid = 0) {
+u32 find_memory_type(u32 bits, VkMemoryPropertyFlags want, VkMemoryPropertyFlags avoid = 0) {
     for (int pass = 0; pass < 2; ++pass)
         for (u32 i = 0; i < g_memory.memoryTypeCount; ++i) {
             auto f = g_memory.memoryTypes[i].propertyFlags;
             if ((bits >> i & 1) && (f & want) == want && (pass || !(f & (avoid | VK_MEMORY_PROPERTY_PROTECTED_BIT | VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT))))
                 return i;
         }
-    die("no such memory");
+    return UINT32_MAX;
+}
+
+u32 memory_type(u32 bits, VkMemoryPropertyFlags want, VkMemoryPropertyFlags avoid = 0) {
+    u32 t = find_memory_type(bits, want, avoid);
+    if (t == UINT32_MAX) die("no such memory");
+    return t;
 }
 
 void init_device() {
@@ -160,7 +167,8 @@ void init_device() {
     if (has_xfb) chain(xfb);
     if (want("VK_EXT_robustness2")) chain(robust);
     if (want("VK_EXT_vertex_attribute_divisor")) chain(divisor);
-    if (want("VK_KHR_maintenance5")) chain(m5);
+    g_has_maintenance5 = want("VK_KHR_maintenance5");
+    if (g_has_maintenance5) chain(m5);
     VkPhysicalDeviceCustomBorderColorFeaturesEXT border{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT};
     if (want("VK_EXT_custom_border_color")) chain(border);
     vkGetPhysicalDeviceFeatures2(g_physical, &f);
@@ -201,8 +209,21 @@ void init_device() {
     f.features.robustBufferAccess = VK_FALSE;  // the arenas are the process's own memory
     robust.robustBufferAccess2 = VK_FALSE;
     f.features.pipelineStatisticsQuery = VK_FALSE;
+    u32 qn = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(g_physical, &qn, nullptr);
+    std::vector<VkQueueFamilyProperties> qprops(qn);
+    vkGetPhysicalDeviceQueueFamilyProperties(g_physical, &qn, qprops.data());
+    g_queue_family = UINT32_MAX;
+    for (u32 i = 0; i < qn; ++i) {
+        if ((qprops[i].queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) == (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) {
+            g_queue_family = i;
+            break;
+        }
+    }
+    if (g_queue_family == UINT32_MAX) die("no graphics/compute queue");
     float priority = 1;
     VkDeviceQueueCreateInfo q{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+    q.queueFamilyIndex = g_queue_family;
     q.queueCount = 1;
     q.pQueuePriorities = &priority;
     VkDeviceCreateInfo dc{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &f};
@@ -211,7 +232,7 @@ void init_device() {
     dc.enabledExtensionCount = u32(use.size());
     dc.ppEnabledExtensionNames = use.data();
     VK(vkCreateDevice(g_physical, &dc, nullptr, &g_dev));
-    vkGetDeviceQueue(g_dev, 0, 0, &g_queue);
+    vkGetDeviceQueue(g_dev, g_queue_family, 0, &g_queue);
     auto proc = [&](auto& p, const char* name) { p = reinterpret_cast<std::remove_reference_t<decltype(p)>>(vkGetDeviceProcAddr(g_dev, name)); };
     proc(p_fd, "vkGetMemoryFdKHR");
     if (has_xfb && xfb.transformFeedback) {
@@ -224,6 +245,7 @@ void init_device() {
     VkFormatProperties bc7;
     vkGetPhysicalDeviceFormatProperties(g_physical, VK_FORMAT_BC7_UNORM_BLOCK, &bc7);
     g_decode_bptc = !(bc7.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT);
+    g_emulate_a8 = !g_has_maintenance5;
     for (u32 i = 1; i < 132; ++i) {
         Format x = format_of(i);
         u8 r = 0;
@@ -267,21 +289,53 @@ int make_copied_arena(const ArenaRequest& q) {
     Arena a{};
     a.size = q.size, a.back = q.kind == Readback;
     int fd = int(syscall(SYS_memfd_create, "arena", MFD_CLOEXEC));
-    if (fd < 0 || ftruncate(fd, off_t(q.size))) return -1;
+    if (fd < 0 || ftruncate(fd, off_t(q.size))) {
+        if (fd >= 0) close(fd);
+        return -1;
+    }
     void* m = mmap(nullptr, q.size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    if (m == MAP_FAILED) return -1;
+    if (m == MAP_FAILED) {
+        close(fd);
+        return -1;
+    }
     a.map = static_cast<u8*>(m);
     VkBufferCreateInfo bc{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, nullptr, 0, q.size, 0x1FF};
-    if (vkCreateBuffer(g_dev, &bc, nullptr, &a.buffer)) return -1;
+    if (vkCreateBuffer(g_dev, &bc, nullptr, &a.buffer)) {
+        munmap(m, q.size);
+        close(fd);
+        return -1;
+    }
     VkMemoryRequirements r;
     vkGetBufferMemoryRequirements(g_dev, a.buffer, &r);
-    VkMemoryAllocateInfo ma{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, r.size, memory_type(r.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)};
-    if (vkAllocateMemory(g_dev, &ma, nullptr, &a.memory)) return -1;
+    u32 t = UINT32_MAX;
+    if (a.back) t = find_memory_type(r.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+    if (t == UINT32_MAX) t = find_memory_type(r.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (t == UINT32_MAX) t = find_memory_type(r.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+    if (t == UINT32_MAX) {
+        vkDestroyBuffer(g_dev, a.buffer, nullptr);
+        munmap(m, q.size);
+        close(fd);
+        return -1;
+    }
+    a.cached = !(g_memory.memoryTypes[t].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    VkMemoryAllocateInfo ma{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, r.size, t};
+    if (vkAllocateMemory(g_dev, &ma, nullptr, &a.memory)) {
+        vkDestroyBuffer(g_dev, a.buffer, nullptr);
+        munmap(m, q.size);
+        close(fd);
+        return -1;
+    }
     VK(vkBindBufferMemory(g_dev, a.buffer, a.memory, 0));
     VK(vkMapMemory(g_dev, a.memory, 0, VK_WHOLE_SIZE, 0, reinterpret_cast<void**>(&a.gpu)));
     std::lock_guard lk(g_arena_mu);
     u32 n = g_arena_count;
-    if (n >= std::size(g_arenas) - 1) return -1;
+    if (n >= std::size(g_arenas) - 1) {
+        vkFreeMemory(g_dev, a.memory, nullptr);
+        vkDestroyBuffer(g_dev, a.buffer, nullptr);
+        munmap(m, q.size);
+        close(fd);
+        return -1;
+    }
     g_arenas[n + 1] = a;
     g_arena_count = n + 1;
     return fd;
@@ -292,27 +346,67 @@ int make_arena(const ArenaRequest& q) {
     constexpr auto kFd = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
     Arena a{};
     a.size = q.size;
-    a.cached = q.kind == Readback;
+    const bool readback = q.kind == Readback;
+    VkBufferUsageFlags usage = 0x1FF;
+    if (p_begin_xfb) usage |= VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT | VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_COUNTER_BUFFER_BIT_EXT;
+    VkPhysicalDeviceExternalBufferInfo ebi{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO};
+    ebi.usage = usage;
+    ebi.handleType = kFd;
+    VkExternalBufferProperties ebp{VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES};
+    vkGetPhysicalDeviceExternalBufferProperties(g_physical, &ebi, &ebp);
+    const auto ef = ebp.externalMemoryProperties.externalMemoryFeatures;
+    if (!(ef & VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT)) return -1;
+    const bool dedicated = (ef & VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT) != 0;
+
     VkExternalMemoryBufferCreateInfo xb{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO, nullptr, kFd};
-    VkBufferCreateInfo bc{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, &xb, 0, q.size, 0x1FF};
-    if (p_begin_xfb) bc.usage |= VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT | VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_COUNTER_BUFFER_BIT_EXT;
+    VkBufferCreateInfo bc{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, &xb, 0, q.size, usage};
     if (vkCreateBuffer(g_dev, &bc, nullptr, &a.buffer)) return -1;
     VkMemoryRequirements r;
     vkGetBufferMemoryRequirements(g_dev, a.buffer, &r);
-    VkExportMemoryAllocateInfo xa{VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO, nullptr, kFd};
-    u32 t = a.cached ? memory_type(r.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT)
-                     : memory_type(r.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
-    if (g_memory.memoryTypes[t].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) a.cached = false;
+    u32 t = UINT32_MAX;
+    if (readback) {
+        t = find_memory_type(r.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+        if (t == UINT32_MAX) t = find_memory_type(r.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    } else {
+        t = find_memory_type(r.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+        if (t == UINT32_MAX) t = find_memory_type(r.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    }
+    if (t == UINT32_MAX) t = find_memory_type(r.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+    if (t == UINT32_MAX) {
+        vkDestroyBuffer(g_dev, a.buffer, nullptr);
+        return -1;
+    }
+    a.cached = !(g_memory.memoryTypes[t].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    VkMemoryDedicatedAllocateInfo da{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, nullptr, VK_NULL_HANDLE, a.buffer};
+    VkExportMemoryAllocateInfo xa{VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO, dedicated ? &da : nullptr, kFd};
     VkMemoryAllocateInfo ma{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &xa, r.size, t};
     int fd = -1;
-    if (vkAllocateMemory(g_dev, &ma, nullptr, &a.memory)) return -1;
-    VK(vkBindBufferMemory(g_dev, a.buffer, a.memory, 0));
-    VK(vkMapMemory(g_dev, a.memory, 0, VK_WHOLE_SIZE, 0, reinterpret_cast<void**>(&a.map)));
+    if (vkAllocateMemory(g_dev, &ma, nullptr, &a.memory) != VK_SUCCESS) {
+        vkDestroyBuffer(g_dev, a.buffer, nullptr);
+        return -1;
+    }
+    if (vkBindBufferMemory(g_dev, a.buffer, a.memory, 0) != VK_SUCCESS ||
+        vkMapMemory(g_dev, a.memory, 0, VK_WHOLE_SIZE, 0, reinterpret_cast<void**>(&a.map)) != VK_SUCCESS) {
+        vkFreeMemory(g_dev, a.memory, nullptr);
+        vkDestroyBuffer(g_dev, a.buffer, nullptr);
+        return -1;
+    }
     VkMemoryGetFdInfoKHR gi{VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR, nullptr, a.memory, kFd};
-    if (p_fd(g_dev, &gi, &fd)) return -1;
+    if (p_fd(g_dev, &gi, &fd) != VK_SUCCESS || fd < 0) {
+        vkUnmapMemory(g_dev, a.memory);
+        vkFreeMemory(g_dev, a.memory, nullptr);
+        vkDestroyBuffer(g_dev, a.buffer, nullptr);
+        return -1;
+    }
     std::lock_guard lk(g_arena_mu);
     u32 n = g_arena_count;
-    if (n >= std::size(g_arenas) - 1) return -1;
+    if (n >= std::size(g_arenas) - 1) {
+        close(fd);
+        vkUnmapMemory(g_dev, a.memory);
+        vkFreeMemory(g_dev, a.memory, nullptr);
+        vkDestroyBuffer(g_dev, a.buffer, nullptr);
+        return -1;
+    }
     g_arenas[n + 1] = a;  // number 0 is none
     g_arena_count = n + 1;
     return fd;
@@ -543,17 +637,27 @@ std::vector<Submission*> g_idle;
 
 void sync_range(const Place& p, u64 size, bool to_gpu) {
     auto& a = g_arenas[p.arena];
+    if (p.offset + size > a.size) size = a.size - p.offset;
+    auto flush_or_invalidate = [&] {
+        if (!a.cached) return;
+        u64 atom = std::max<u64>(g_props.limits.nonCoherentAtomSize, 1), start = p.offset / atom * atom, end = std::min(a.size, (p.offset + size + atom - 1) / atom * atom);
+        VkMappedMemoryRange r{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, a.memory, start, end - start};
+        if (to_gpu) vkFlushMappedMemoryRanges(g_dev, 1, &r);
+        else vkInvalidateMappedMemoryRanges(g_dev, 1, &r);
+    };
     if (a.gpu) {
-        if (p.offset + size > a.size) size = a.size - p.offset;
-        if (to_gpu && !a.back) memcpy(a.gpu + p.offset, a.map + p.offset, size);
-        if (!to_gpu) memcpy(a.map + p.offset, a.gpu + p.offset, size);
+        if (to_gpu) {
+            if (!a.back) {
+                memcpy(a.gpu + p.offset, a.map + p.offset, size);
+                flush_or_invalidate();
+            }
+        } else {
+            flush_or_invalidate();
+            memcpy(a.map + p.offset, a.gpu + p.offset, size);
+        }
         return;
     }
-    if (!a.cached) return;
-    u64 atom = std::max<u64>(g_props.limits.nonCoherentAtomSize, 1), start = p.offset / atom * atom, end = std::min(a.size, (p.offset + size + atom - 1) / atom * atom);
-    VkMappedMemoryRange r{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, nullptr, a.memory, start, end - start};
-    if (to_gpu) vkFlushMappedMemoryRanges(g_dev, 1, &r);
-    else vkInvalidateMappedMemoryRanges(g_dev, 1, &r);
+    flush_or_invalidate();
 }
 
 std::vector<std::pair<Place, u64>> g_touched;
@@ -613,6 +717,7 @@ void start_submission() {
     if (!s) {
         s = new Submission;
         VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+        pi.queueFamilyIndex = g_queue_family;
         VK(vkCreateCommandPool(g_dev, &pi, nullptr, &s->pool));
         VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, s->pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
         VK(vkAllocateCommandBuffers(g_dev, &ai, &s->cmd));
@@ -750,6 +855,57 @@ struct BytesHash {
     size_t operator()(const Bytes& k) const { return hash(k.b.data(), k.b.size()); }
 };
 VkPipelineCache g_cache;
+u32 g_pipelines_built = 0, g_pipelines_saved = 0;
+
+std::string pipeline_cache_path() {
+    const char* tmp = getenv("TMPDIR");
+    if (!tmp || !*tmp) return {};
+    return std::string(tmp) + "/pntgpu.vkcache";
+}
+
+void create_pipeline_cache() {
+    std::vector<u8> init;
+    std::string path = pipeline_cache_path();
+    if (!path.empty()) {
+        if (FILE* f = fopen(path.c_str(), "rb")) {
+            if (fseek(f, 0, SEEK_END) == 0) {
+                long sz = ftell(f);
+                if (sz > 0 && sz <= (16L << 20) && fseek(f, 0, SEEK_SET) == 0) {
+                    init.resize(size_t(sz));
+                    if (fread(init.data(), 1, init.size(), f) != init.size()) init.clear();
+                }
+            }
+            fclose(f);
+        }
+    }
+    VkPipelineCacheCreateInfo pc{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+    pc.initialDataSize = init.size();
+    pc.pInitialData = init.empty() ? nullptr : init.data();
+    if (vkCreatePipelineCache(g_dev, &pc, nullptr, &g_cache) != VK_SUCCESS) {
+        pc.initialDataSize = 0;
+        pc.pInitialData = nullptr;
+        VK(vkCreatePipelineCache(g_dev, &pc, nullptr, &g_cache));
+    }
+}
+
+void maybe_save_pipeline_cache() {
+    ++g_pipelines_built;
+    if (g_pipelines_built != 4 && g_pipelines_built - g_pipelines_saved < 16) return;
+    std::string path = pipeline_cache_path();
+    if (path.empty() || !g_cache) return;
+    size_t sz = 0;
+    if (vkGetPipelineCacheData(g_dev, g_cache, &sz, nullptr) != VK_SUCCESS || sz == 0 || sz > (16u << 20)) return;
+    std::vector<u8> data(sz);
+    if (vkGetPipelineCacheData(g_dev, g_cache, &sz, data.data()) != VK_SUCCESS || sz == 0) return;
+    std::string tmp = path + "." + std::to_string(getpid());
+    if (FILE* f = fopen(tmp.c_str(), "wb")) {
+        bool ok = fwrite(data.data(), 1, sz, f) == sz;
+        fclose(f);
+        if (ok) rename(tmp.c_str(), path.c_str());
+        else unlink(tmp.c_str());
+    }
+    g_pipelines_saved = g_pipelines_built;
+}
 std::unordered_map<Bytes, VkPipelineLayout, BytesHash> g_pipeline_layouts;
 VkDescriptorSetLayout g_empty_set;
 
@@ -914,6 +1070,8 @@ Pipeline make_pipeline(const PipelineKey& k) {
     if (VkResult r = vkCreateGraphicsPipelines(g_dev, g_cache, 1, &gi, nullptr, &p.pipeline)) {
         log("[gpu] a pipeline cannot be made (%d)", r);
         p.pipeline = {};
+    } else {
+        maybe_save_pipeline_cache();
     }
     return p;
 }
@@ -928,6 +1086,7 @@ Pipeline& compute_pipeline(Variant* v) {
         ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, v->module, "main", nullptr};
         ci.layout = p.layout;
         if (VkResult r = vkCreateComputePipelines(g_dev, g_cache, 1, &ci, nullptr, &p.pipeline)) log("[gpu] a compute pipeline cannot be made (%d)", r);
+        else maybe_save_pipeline_cache();
     }
     return p;
 }
@@ -1002,6 +1161,7 @@ VkClearValue clear_value(const ClearCmd& c, const View& v) {
         for (int i = 0; i < 4; ++i) v.type == 1 ? x.color.uint32[i] = c.f[i] > 0 ? u32(c.f[i]) : 0 : x.color.int32[i] = int32_t(c.f[i]);
     } else {
         memcpy(x.color.float32, c.f, 16);
+        if (format_of(v.is.format).view == 4) x.color.float32[0] = c.f[3];
     }
     return x;
 }
@@ -1119,6 +1279,7 @@ VkImageView make_view(const ViewCmd& c, Image& im, u32 dimension, VkFormat* form
     if (im.deep && c.kind != ViewKind::Depth) aspect = f.view == 3 ? VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_DEPTH_BIT;
     if (im.deep && f.view == 3) i.components = {VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_ONE};
     if (f.view == 1 && c.kind == ViewKind::Texture) i.components.a = VK_COMPONENT_SWIZZLE_ONE;
+    if (f.view == 4 && c.kind == ViewKind::Texture) i.components = {VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_ZERO, VK_COMPONENT_SWIZZLE_R};
     if (im.is.dimension == 3 && c.kind != ViewKind::Target) i.viewType = VK_IMAGE_VIEW_TYPE_3D;
     bool volume = i.viewType == VK_IMAGE_VIEW_TYPE_3D;
     u32 layers = volume ? 1 : std::max(1u, c.count);
@@ -2301,6 +2462,7 @@ bool draws_and_shares() {
     VK(vkCreateImageView(g_dev, &vc, nullptr, &view));
 
     VkCommandPoolCreateInfo pc{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+    pc.queueFamilyIndex = g_queue_family;
     VkCommandPool pool;
     VK(vkCreateCommandPool(g_dev, &pc, nullptr, &pool));
     VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, nullptr, pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
@@ -2370,13 +2532,21 @@ void self_test() {
     init_device();
     const char* way = getenv("POCKETNT_GPU_MEMORY");
     if (way && !strcmp(way, "copy")) p_fd = nullptr;
-    if (p_fd && !draws_and_shares()) {
-        log("[gpu] the GPU's memory cannot be shared here");
-        p_fd = nullptr;
-    }
-    if (!p_fd) {
-        log("[gpu] memory is copied");
-        if (!draws_and_shares()) die("memory cannot be shared", errno);
+    if (!g_probe && g_header && g_header->skip_self_test) {
+        if (g_header->use_copy) p_fd = nullptr;
+    } else {
+        if (p_fd && !draws_and_shares()) {
+            log("[gpu] the GPU's memory cannot be shared here");
+            p_fd = nullptr;
+        }
+        if (!p_fd) {
+            log("[gpu] memory is copied");
+            if (!draws_and_shares()) die("memory cannot be shared", errno);
+        } else if (g_probe) {
+            printf("memory shared via VK_KHR_external_memory_fd\n");
+            fflush(stdout);
+        }
+        if (g_header) g_header->use_copy = p_fd ? 0 : 1;
     }
     const char* lacks = getenv("POCKETNT_GPU_LACKS");
     const std::string& too_much = g_header->exempt ? g_lacks_more : g_lacks;
@@ -2407,8 +2577,7 @@ int main(int argc, char** argv) {
     g_header = static_cast<Header*>(m);
     g_ring = static_cast<u8*>(m) + kHeader;
     self_test();
-    VkPipelineCacheCreateInfo pc{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
-    VK(vkCreatePipelineCache(g_dev, &pc, nullptr, &g_cache));
+    create_pipeline_cache();
     VkDescriptorSetLayoutCreateInfo el{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     VK(vkCreateDescriptorSetLayout(g_dev, &el, nullptr, &g_empty_set));
     for (int kind = 0; kind < kPools; ++kind) {

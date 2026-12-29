@@ -44,6 +44,8 @@ constexpr u32 kLosses = 2;  // so many in a session, and the GPU is left alone
 struct Session {  // for all programs
     std::atomic<u32> losses{0};
     std::atomic<bool> unfit{false};
+    std::atomic<bool> verified{false};
+    std::atomic<bool> use_copy{false};
     char why[200] = {};  // unfit
 };
 Session& session() { return shared_state<Session>(SLOT_GPU); }
@@ -116,6 +118,10 @@ std::shared_ptr<Link> start(std::string& why) {
         socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) == 0) {
         l->header = reinterpret_cast<Header*>(l->base);
         l->header->exempt = is_start();
+        if (session().verified.load(std::memory_order_acquire)) {
+            l->header->skip_self_test = 1;
+            l->header->use_copy = session().use_copy.load(std::memory_order_acquire) ? 1 : 0;
+        }
         if (const char* n = std::getenv("POCKETNT_GPU_FAIL")) l->header->fail_shader = static_cast<u32>(std::atoi(n));
         pid = spawn_gpu({sv[1], mem, log_fd()});
         ::close(sv[1]);
@@ -140,6 +146,8 @@ std::shared_ptr<Link> start(std::string& why) {
         l->header->lost = 1;  // so that it is killed if it hangs
         return nullptr;
     }
+    session().use_copy.store(l->header->use_copy != 0, std::memory_order_release);
+    session().verified.store(true, std::memory_order_release);
     PN_INFO("[gpu] started, process %d", pid);
     return l;
 }
