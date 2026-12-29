@@ -2,6 +2,7 @@ package run.w10m.app
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -66,6 +67,9 @@ class SettingsActivity : Activity() {
     private lateinit var systemState: TextView
     private lateinit var power: Button
     private lateinit var graphics: View
+    private lateinit var refreshValue: TextView
+    private lateinit var aotSummary: TextView
+    private lateinit var aotButton: Button
 
     // Files & Windows Apps
     private lateinit var portalToggle: Toggle
@@ -285,6 +289,9 @@ class SettingsActivity : Activity() {
         systemBusy = Bar(this, look)
         systemState = look.text()
         power = look.button()
+        refreshValue = look.text(13f, look.soft)
+        aotSummary = look.text(13f, look.soft)
+        aotButton = look.button(R.string.aot_precompile) { askRebuildAot() }
         return page(Page.SYSTEM, systemBusy) {
             heading(R.string.channel, first = true)
             addView(systemState, look.full(12))
@@ -292,8 +299,19 @@ class SettingsActivity : Activity() {
             graphics = look.column().apply {
                 heading(R.string.settings_graphics)
                 toggle(R.string.gpu, R.string.gpu_about, session.windows.gpu) { session.windows.gpu = it }
+                toggle(R.string.gpu_all_apps, R.string.gpu_all_apps_about, session.windows.gpuAllApps) { session.windows.gpuAllApps = it }
+                addView(look.text().apply { setText(R.string.refresh_rate) }, look.full(16))
+                addView(refreshValue, look.full(4))
+                addView(look.button(R.string.refresh_rate_change) { showRefreshRatePicker() }, look.own(10))
+                toggle(R.string.show_fps, R.string.show_fps_about, session.windows.showFps) { session.windows.showFps = it }
             }
             addView(graphics)
+            heading(R.string.settings_performance)
+            toggle(R.string.aot_auto_compile, R.string.aot_auto_compile_about, session.windows.autoCompileAot) { session.windows.autoCompileAot = it }
+            addView(look.text().apply { setText(R.string.aot_precompile) }, look.full(16))
+            addView(aotSummary, look.full(4))
+            addView(aotButton, look.own(10))
+            toggle(R.string.verbose_log, R.string.verbose_log_about, session.windows.verboseLog) { session.windows.verboseLog = it }
         }
     }
 
@@ -351,6 +369,59 @@ class SettingsActivity : Activity() {
         }
     }
 
+    private fun supportedRefreshRates(): List<Int> {
+        val d = display ?: return listOf(60)
+        val cur = d.mode ?: return listOf(60)
+        val sameSize = d.supportedModes.filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }.ifEmpty { listOf(cur) }
+        return sameSize.map { kotlin.math.round(it.refreshRate).toInt().coerceIn(30, 240) }.distinct().sorted()
+    }
+
+    private fun updateRefreshLabel() {
+        val rates = supportedRefreshRates()
+        val maxHz = rates.maxOrNull() ?: 60
+        session.displayMaxRefreshRate = maxHz
+        val chosen = session.windows.refreshRate
+        refreshValue.text = if (chosen <= 0) getString(R.string.refresh_rate_auto_value, maxHz) else getString(R.string.refresh_rate_hz, chosen)
+    }
+
+    private fun showRefreshRatePicker() {
+        val rates = supportedRefreshRates()
+        val maxHz = rates.maxOrNull() ?: 60
+        val values = listOf(0) + rates
+        val labels = values.map { hz ->
+            if (hz == 0) getString(R.string.refresh_rate_auto_value, maxHz) else getString(R.string.refresh_rate_hz, hz)
+        }.toTypedArray()
+        val selected = values.indexOf(session.windows.refreshRate).coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle(R.string.refresh_rate_dialog_title)
+            .setSingleChoiceItems(labels, selected) { dialog, which ->
+                session.windows.refreshRate = values[which]
+                updateRefreshLabel()
+                dialog.dismiss()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun updateAotSummary() {
+        val info = session.windows.aotCacheInfo()
+        aotSummary.text = if (info.moduleCount > 0) {
+            getString(R.string.aot_summary_cached, info.moduleCount, Formatter.formatShortFileSize(this, info.totalBytes))
+        } else {
+            getString(R.string.aot_summary_empty)
+        }
+        aotButton.isEnabled = session.windows.isImageInstalled() && session.state !is Session.State.Unpacking
+    }
+
+    private fun askRebuildAot() = Ask(
+        this,
+        getString(R.string.aot_confirm_title),
+        getString(R.string.aot_confirm_message),
+        R.string.aot_confirm_action,
+    ) {
+        session.rebuildAot()
+        openWindows()
+    }.show()
     private fun imagePage(): View {
         imageState = look.text()
         imagePace = look.text(13f, look.soft)
@@ -452,6 +523,8 @@ class SettingsActivity : Activity() {
             power.setOnClickListener { askTurnOff() }
         }
         graphics.showIf(w.gpuDriver())
+        updateRefreshLabel()
+        updateAotSummary()
         showImage(s)
     }
 
