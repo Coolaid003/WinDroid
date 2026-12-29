@@ -2,6 +2,7 @@ package run.w10m.app
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -14,6 +15,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.DocumentsContract
 import android.text.TextUtils
 import android.text.format.DateUtils
 import android.text.format.Formatter
@@ -42,14 +44,15 @@ import kotlin.math.abs
  */
 class SettingsActivity : Activity() {
     private enum class Page(val title: Int) {
-        LIST(R.string.settings_title), SYSTEM(R.string.settings_system), IMAGE(R.string.settings_section_image),
-        UPDATE(R.string.settings_section_update), LOGS(R.string.settings_view_logs)
+        LIST(R.string.settings_title), SYSTEM(R.string.settings_system), FILES(R.string.settings_files),
+        IMAGE(R.string.settings_section_image), UPDATE(R.string.settings_section_update), LOGS(R.string.settings_view_logs)
     }
 
     private enum class LogSource(val title: Int) { KERNEL(R.string.settings_logs_kernel), UNPACK(R.string.settings_logs_unpack), PREVIOUS(R.string.settings_logs_previous) }
 
     private lateinit var session: Session
     private lateinit var updater: AppUpdater
+    private lateinit var winFiles: WindowsFiles
     private lateinit var look: Look
     private val main = Handler(Looper.getMainLooper())
 
@@ -57,6 +60,9 @@ class SettingsActivity : Activity() {
     private var page = Page.LIST
     private var logSource = LogSource.KERNEL
     private var detailed = false
+    private var selectedFolder = "Downloads"
+    private var filesBusy = false
+    private var pendingExportFile: File? = null
 
     /** What the list says about each page. */
     private val about = HashMap<Page, TextView>()
@@ -66,6 +72,16 @@ class SettingsActivity : Activity() {
     private lateinit var systemState: TextView
     private lateinit var power: Button
     private lateinit var graphics: View
+
+    // Files & apps
+    private lateinit var filesBar: Bar
+    private lateinit var filesStatus: TextView
+    private lateinit var installAppButton: Button
+    private lateinit var importFilesButton: Button
+    private lateinit var folderButton: Button
+    private lateinit var openFilesButton: Button
+    private lateinit var filesFolderHeading: TextView
+    private lateinit var filesListContainer: LinearLayout
 
     // Windows' image
     private lateinit var imageState: TextView
@@ -104,12 +120,14 @@ class SettingsActivity : Activity() {
         super.onCreate(savedInstanceState)
         session = Session.get(this)
         updater = AppUpdater.get(this)
+        winFiles = WindowsFiles(this, session.windows)
         updater.onAppStart()
         look = Look(this)
         window.setBackgroundDrawable(ColorDrawable(look.chrome))
 
         pages = mapOf(
-            Page.LIST to listPage(), Page.SYSTEM to systemPage(), Page.IMAGE to imagePage(), Page.UPDATE to updatePage(), Page.LOGS to logsPage(),
+            Page.LIST to listPage(), Page.SYSTEM to systemPage(), Page.FILES to filesPage(),
+            Page.IMAGE to imagePage(), Page.UPDATE to updatePage(), Page.LOGS to logsPage(),
         )
         val frame = FrameLayout(this).apply { pages.values.forEach { addView(it, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)) } }
         val foot = foot()
@@ -267,6 +285,7 @@ class SettingsActivity : Activity() {
                 addView(row, look.full(0))
             }
             entry(R.drawable.ic_system, Page.SYSTEM)
+            entry(R.drawable.ic_files, Page.FILES)
             entry(R.drawable.ic_image, Page.IMAGE)
             entry(R.drawable.ic_update, Page.UPDATE)
             entry(R.drawable.ic_log, Page.LOGS)
@@ -287,6 +306,270 @@ class SettingsActivity : Activity() {
             }
             addView(graphics)
         }
+    }
+
+    private fun filesPage(): View {
+        filesBar = Bar(this, look)
+        filesStatus = look.text(13f, look.soft)
+        installAppButton = look.button(R.string.files_install_app) { pickForInstall() }
+        importFilesButton = look.button(R.string.files_import) { pickForImport() }
+        folderButton = look.button { choosePublicFolder() }
+        openFilesButton = look.button(R.string.files_open_android) { openInAndroidFiles() }
+        filesFolderHeading = look.heading("")
+        filesListContainer = look.column()
+        return page(Page.FILES, filesBar) {
+            heading(R.string.files_section_apps, first = true)
+            addView(look.text(13f, look.soft).apply { setText(R.string.files_apps_about) }, look.full(8))
+            addView(filesStatus, look.full(10))
+            addView(installAppButton, look.own(12))
+            heading(R.string.files_section_transfer)
+            addView(look.text(13f, look.soft).apply { setText(R.string.files_transfer_about) }, look.full(8))
+            addView(look.pair(importFilesButton, folderButton), look.full(12))
+            addView(openFilesButton, look.own(10))
+            addView(filesFolderHeading, look.full(28))
+            addView(filesListContainer, look.full(8))
+        }
+    }
+
+    private fun showFiles() {
+        val ready = winFiles.publicRoot() != null
+        val running = session.state == Session.State.Running
+        filesBar.showIf(filesBusy)
+        if (!filesBusy) {
+            filesStatus.text = when {
+                !ready -> getString(R.string.files_no_windows)
+                running -> getString(R.string.files_ready_running)
+                else -> getString(R.string.files_ready_offline)
+            }
+        }
+        installAppButton.isEnabled = ready && !filesBusy
+        importFilesButton.isEnabled = ready && !filesBusy
+        folderButton.isEnabled = ready && !filesBusy
+        openFilesButton.isEnabled = ready && session.windows.firstStart() == Windows.FirstStart.DONE
+        folderButton.text = getString(R.string.files_folder_button, selectedFolder)
+        filesFolderHeading.text = getString(R.string.files_folder_heading, selectedFolder)
+
+        val entries = if (ready) winFiles.listFiles(selectedFolder) else emptyList()
+        tell(
+            Page.FILES,
+            if (!ready) getString(R.string.files_summary_unavailable)
+            else getString(R.string.files_summary_ready, selectedFolder, entries.size),
+        )
+        filesListContainer.removeAllViews()
+        if (!ready) return
+        if (entries.isEmpty()) {
+            filesListContainer.addView(look.text(13f, look.soft).apply { setText(R.string.files_empty) }, look.full(4))
+            return
+        }
+        for (file in entries) {
+            val isPkg = WindowsFiles.isAppPackage(file.name)
+            val row = look.column().apply {
+                background = look.pressed()
+                setPadding(epx(4), epx(10), epx(4), epx(10))
+                addView(look.text().apply {
+                    text = file.name
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.MIDDLE
+                }, look.full(0))
+                val sizeStr = Formatter.formatShortFileSize(context, file.length())
+                val sub = if (isPkg) getString(R.string.files_item_pkg, sizeStr) else sizeStr
+                addView(look.text(13f, if (isPkg) look.colors.accent else look.soft).apply { text = sub }, look.full(2))
+                setOnClickListener { showFileActions(file) }
+            }
+            filesListContainer.addView(row, look.full(0))
+        }
+    }
+
+    private fun choosePublicFolder() {
+        val choices = winFiles.folders.toTypedArray()
+        val current = winFiles.folders.indexOf(selectedFolder).coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle(R.string.files_choose_folder)
+            .setSingleChoiceItems(choices, current) { d, which ->
+                selectedFolder = winFiles.folders[which]
+                d.dismiss()
+                showFiles()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun showFileActions(file: File) {
+        if (filesBusy) return
+        val isPkg = WindowsFiles.isAppPackage(file.name)
+        val actions = mutableListOf<Pair<String, () -> Unit>>()
+        if (isPkg) {
+            actions += getString(R.string.files_action_install) to {
+                if (session.state == Session.State.Running) {
+                    runInstallPackages(listOf(file))
+                } else {
+                    Ask(this, file.name, getString(R.string.files_start_to_install), no = null).show()
+                }
+            }
+        }
+        actions += getString(R.string.files_action_export) to { startExportFile(file) }
+        actions += getString(R.string.files_action_delete) to {
+            Ask(this, getString(R.string.files_delete_title), getString(R.string.files_delete_confirm, file.name), R.string.files_action_delete) {
+                winFiles.deleteFile(file)
+                showFiles()
+            }.show()
+        }
+        AlertDialog.Builder(this)
+            .setTitle(file.name)
+            .setItems(actions.map { it.first }.toTypedArray()) { _, which -> actions[which].second() }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun pickForInstall() = launchOpenDocuments(IMPORT_INSTALL)
+
+    private fun pickForImport() = launchOpenDocuments(IMPORT_FILES)
+
+    private fun launchOpenDocuments(code: Int) {
+        try {
+            val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("*/*")
+                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            startActivityForResult(i, code)
+        } catch (e: ActivityNotFoundException) {
+            Toast.makeText(this, "$e", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun startExportFile(file: File) {
+        pendingExportFile = file
+        try {
+            val i = Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("*/*")
+                .putExtra(Intent.EXTRA_TITLE, file.name)
+            startActivityForResult(i, EXPORT_FILE)
+        } catch (e: ActivityNotFoundException) {
+            pendingExportFile = null
+            Toast.makeText(this, "$e", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun openInAndroidFiles() {
+        val rootUri = DocumentsContract.buildRootUri("$packageName.files", "public")
+        val intents = listOf(
+            Intent(Intent.ACTION_VIEW).setDataAndType(rootUri, DocumentsContract.Root.MIME_TYPE_ITEM),
+            Intent(Intent.ACTION_VIEW, rootUri),
+        )
+        for (i in intents) {
+            try {
+                startActivity(i)
+                return
+            } catch (_: ActivityNotFoundException) {
+            }
+        }
+        Toast.makeText(this, R.string.files_open_android_unavailable, Toast.LENGTH_LONG).show()
+    }
+
+    private fun collectPickedUris(data: Intent?): List<Uri> {
+        if (data == null) return emptyList()
+        val list = mutableListOf<Uri>()
+        data.clipData?.let { clip ->
+            for (i in 0 until clip.itemCount) clip.getItemAt(i).uri?.let { list += it }
+        }
+        if (list.isEmpty()) data.data?.let { list += it }
+        return list
+    }
+
+    private fun runImport(uris: List<Uri>, folder: String, installAfter: Boolean) {
+        if (uris.isEmpty() || filesBusy) return
+        filesBusy = true
+        filesStatus.text = getString(R.string.files_copying, 1, uris.size, "")
+        showFiles()
+        Thread({
+            try {
+                val imported = winFiles.importUris(uris, folder) { idx, total, name ->
+                    main.post { if (!isDestroyed) filesStatus.text = getString(R.string.files_copying, idx + 1, total, name) }
+                }
+                val packages = imported.filter { WindowsFiles.isAppPackage(it.name) }
+                if (installAfter && packages.isNotEmpty() && session.state == Session.State.Running) {
+                    val summary = winFiles.installPackages(session, packages) { idx, total, name ->
+                        main.post { if (!isDestroyed) filesStatus.text = getString(R.string.files_installing, idx + 1, total, name) }
+                    }
+                    main.post {
+                        if (isDestroyed) return@post
+                        filesBusy = false
+                        selectedFolder = folder
+                        showFiles()
+                        presentInstallSummary(summary)
+                    }
+                } else {
+                    main.post {
+                        if (isDestroyed) return@post
+                        filesBusy = false
+                        selectedFolder = folder
+                        showFiles()
+                        val msg = if (installAfter && packages.isNotEmpty()) {
+                            getString(R.string.files_copied_offline_apps, imported.size, folder)
+                        } else {
+                            getString(R.string.files_copied_done, imported.size, folder)
+                        }
+                        Ask(this, getString(R.string.settings_files), msg, no = null).show()
+                    }
+                }
+            } catch (e: Exception) {
+                main.post {
+                    if (isDestroyed) return@post
+                    filesBusy = false
+                    showFiles()
+                    Ask(this, getString(R.string.settings_files), e.message ?: "$e", no = null).show()
+                }
+            }
+        }, "files-import").start()
+    }
+
+    private fun runInstallPackages(files: List<File>) {
+        if (files.isEmpty() || filesBusy) return
+        filesBusy = true
+        filesStatus.text = getString(R.string.files_installing, 1, files.size, files[0].name)
+        showFiles()
+        Thread({
+            val summary = winFiles.installPackages(session, files) { idx, total, name ->
+                main.post { if (!isDestroyed) filesStatus.text = getString(R.string.files_installing, idx + 1, total, name) }
+            }
+            main.post {
+                if (isDestroyed) return@post
+                filesBusy = false
+                showFiles()
+                presentInstallSummary(summary)
+            }
+        }, "files-install").start()
+    }
+
+    private fun presentInstallSummary(summary: WindowsFiles.InstallSummary) {
+        val parts = mutableListOf<String>()
+        if (summary.succeeded.isNotEmpty()) {
+            parts += getString(R.string.files_install_ok, summary.succeeded.joinToString("\n• ", prefix = "• "))
+        }
+        if (summary.failed.isNotEmpty()) {
+            val details = summary.failed.joinToString("\n\n") { (name, err) -> "$name:\n$err" }
+            parts += getString(R.string.files_install_failed, details)
+        }
+        val title = if (summary.failed.isEmpty()) R.string.files_install_done_title else R.string.files_install_result_title
+        Ask(this, getString(title), parts.joinToString("\n\n"), no = null).show()
+    }
+
+    private fun runExport(source: File, targetUri: Uri) {
+        if (filesBusy) return
+        filesBusy = true
+        filesStatus.text = getString(R.string.files_exporting, source.name)
+        showFiles()
+        Thread({
+            val err = runCatching { winFiles.exportFile(source, targetUri) }.exceptionOrNull()
+            main.post {
+                if (isDestroyed) return@post
+                filesBusy = false
+                showFiles()
+                if (err != null) Ask(this, source.name, err.message ?: "$err", no = null).show()
+                else Toast.makeText(this, getString(R.string.files_exported, source.name), Toast.LENGTH_SHORT).show()
+            }
+        }, "files-export").start()
     }
 
     private fun imagePage(): View {
@@ -390,6 +673,7 @@ class SettingsActivity : Activity() {
             power.setOnClickListener { askTurnOff() }
         }
         graphics.showIf(w.gpuDriver())
+        showFiles()
         showImage(s)
     }
 
@@ -558,10 +842,26 @@ class SettingsActivity : Activity() {
 
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         super.onActivityResult(code, result, data)
-        val pack = (if (code == PACK) data?.data else null) ?: return
-        session.check(pack, wrong = { why ->
-            if (!isFinishing && !isDestroyed) Ask(this, getString(R.string.pick), why, no = null).show()
-        }) { name -> if (!isFinishing && !isDestroyed) askTake(pack, name) }
+        if (result != RESULT_OK) {
+            if (code == EXPORT_FILE) pendingExportFile = null
+            return
+        }
+        when (code) {
+            PACK -> {
+                val pack = data?.data ?: return
+                session.check(pack, wrong = { why ->
+                    if (!isFinishing && !isDestroyed) Ask(this, getString(R.string.pick), why, no = null).show()
+                }) { name -> if (!isFinishing && !isDestroyed) askTake(pack, name) }
+            }
+            IMPORT_INSTALL -> runImport(collectPickedUris(data), "Downloads", installAfter = true)
+            IMPORT_FILES -> runImport(collectPickedUris(data), selectedFolder, installAfter = false)
+            EXPORT_FILE -> {
+                val src = pendingExportFile
+                pendingExportFile = null
+                val dst = data?.data
+                if (src != null && dst != null) runExport(src, dst)
+            }
+        }
     }
 
     private fun askTake(pack: Uri, name: String) {
@@ -711,5 +1011,8 @@ class SettingsActivity : Activity() {
 
         /** The number of the question for a file. */
         private const val PACK = 1
+        private const val IMPORT_INSTALL = 2
+        private const val IMPORT_FILES = 3
+        private const val EXPORT_FILE = 4
     }
 }

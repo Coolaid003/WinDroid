@@ -1,0 +1,6 @@
+<!-- A folder outline, matching the 32x32 2px stroke icons of Settings. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="32dp" android:height="32dp" android:viewportWidth="32" android:viewportHeight="32">
+    <path android:strokeColor="#FF000000" android:strokeWidth="2" android:strokeLineJoin="miter"
+        android:pathData="M3,7H12L15,10H29V25H3Z" />
+</vector>

@@ -82,7 +82,7 @@ class SharedFiles : DocumentsProvider() {
     override fun queryChildDocuments(parentDocumentId: String, projection: Array<String>?, sortOrder: String?): Cursor {
         val base = public()!!
         return MatrixCursor(projection ?: DOCUMENT).apply {
-            file(parentDocumentId).listFiles()?.filterNot { it.name.equals("desktop.ini", ignoreCase = true) }?.forEach { add(it, base) }
+            file(parentDocumentId).listFiles()?.filterNot { WindowsFiles.isInternalFile(it.name) }?.forEach { add(it, base) }
             setNotificationUri(context!!.contentResolver, uri(parentDocumentId))
         }
     }
