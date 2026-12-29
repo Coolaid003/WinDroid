@@ -262,4 +262,39 @@
     <string name="send_to_windows_summary">Ready to copy %1$d file(s)%2$s into Windows:</string>
     <string name="send_to_windows_dest">Destination folder in Windows:</string>
     <string name="send_to_windows_action">Copy to Windows</string>
+    <string name="send_to_windows_section">Files to copy</string>
+    <string name="send_to_windows_open_folder">Open in File Transfer</string>
+
+    <string name="files_search_hint">Filter this folder…</string>
+    <string name="files_search">Filter</string>
+    <string name="files_sort">Sort</string>
+    <string name="files_sort_name">Name (A–Z)</string>
+    <string name="files_sort_newest">Date modified (newest)</string>
+    <string name="files_sort_size">Size (largest)</string>
+    <string name="files_summary">%1$d items · %2$s</string>
+    <string name="files_summary_filtered">%1$d of %2$d items · %3$s</string>
+    <string name="files_folder_items">%1$d items</string>
+    <string name="files_empty_filter">No items match “%1$s”.</string>
+    <string name="files_action_refresh">Refresh</string>
+    <string name="files_cmd_import">Import</string>
+    <string name="files_cmd_folder">Folder</string>
+    <string name="files_cmd_install">Install</string>
+    <string name="files_busy">A file transfer is already in progress.</string>
+    <string name="files_folder_created">Created folder “%1$s”</string>
+    <string name="files_folder_exists">A file or folder with that name already exists.</string>
+    <string name="files_clear">Clear</string>
+
+    <string name="installer_section_package">Package</string>
+    <string name="installer_section_status">Status</string>
+    <string name="installer_change_package">Change Package</string>
+    <string name="installer_browse_files">Browse in File Transfer</string>
+    <string name="installer_remove_extra">Remove %1$s</string>
+    <string name="installer_mode_auto_title">Auto (Recommended)</string>
+    <string name="installer_mode_auto_desc">Tries signed installation first, then falls back to Developer Mode for unsigned or MSIX packages.</string>
+    <string name="installer_mode_loose_title">Developer Mode</string>
+    <string name="installer_mode_loose_desc">Unpacks the package, bypasses signature checks, and clamps MinVersion to 15254.</string>
+    <string name="installer_windows_starting">Windows is starting…</string>
+    <string name="installer_unknown_package">Unsupported file type. Choose an .appx, .appxbundle, .msix, .msixbundle, .xap, .cer, or .zip file.</string>
+    <string name="installer_dep_badge">Dependency</string>
+    <string name="installer_cert_badge">Certificate</string>
 </resources>
