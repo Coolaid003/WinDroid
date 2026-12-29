@@ -7,14 +7,18 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
 #include "log.hpp"
+#include "win32k/session.hpp"
 
 namespace pn {
 
@@ -181,6 +185,132 @@ struct Listing {
 static std::mutex g_listings_mu;
 static std::unordered_map<std::string, Listing> g_listings;
 
+// Lock-free session-shared snapshots for large, settled directories (System32, SysArm32, etc.)
+// so every newly exec'd child process skips opendir/readdir over thousands of entries.
+namespace {
+
+constexpr u32 kMaxSharedDirs = 16;
+constexpr size_t kMinSharedEntries = 32;
+constexpr size_t kMaxSharedEntries = 65536;
+
+struct SharedDirEntry {
+    u64 hash;
+    u32 key_off;
+    u32 name_off;
+    u16 key_len;
+    u16 name_len;
+    u8 link;
+    u8 pad[3];
+};
+static_assert(sizeof(SharedDirEntry) == 24);
+
+struct SharedDirSlot {
+    std::atomic<u32> state{0};  // 0 = empty, 2 = ready (immutable once published)
+    u32 mask = 0;
+    int64_t mtime_sec = 0;
+    int64_t mtime_nsec = 0;
+    u64 table_addr = 0;
+    char dir_path[256] = {};
+};
+
+struct SharedFsCache {
+    std::atomic<u32> count{0};
+    SharedDirSlot slots[kMaxSharedDirs];
+};
+
+u64 hash_u16(std::u16string_view s) {
+    u64 h = 14695981039346656037ull;
+    for (char16_t c : s) {
+        h ^= static_cast<u64>(c);
+        h *= 1099511628211ull;
+    }
+    return h ? h : 1;
+}
+
+// Returns 1 on hit, 0 on authoritative miss (entry not in dir), -1 if dir is not in shared cache or mtime changed.
+int lookup_shared_dir(const std::string& dir, const timespec& mtim, std::u16string_view want, std::string& out, bool& link) {
+    if (!win32k::session_active() || !win32k::session_has(win32k::SLOT_FS_CACHE)) return -1;
+    const auto& cache = win32k::shared_state<SharedFsCache>(win32k::SLOT_FS_CACHE);
+    const u32 n = std::min(cache.count.load(std::memory_order_acquire), kMaxSharedDirs);
+    for (u32 i = 0; i < n; ++i) {
+        const SharedDirSlot& s = cache.slots[i];
+        if (s.state.load(std::memory_order_acquire) != 2) continue;
+        if (dir != s.dir_path) continue;
+        if (s.mtime_sec != mtim.tv_sec || s.mtime_nsec != mtim.tv_nsec) return -1;
+        const auto* base = reinterpret_cast<const u8*>(s.table_addr);
+        const auto* entries = reinterpret_cast<const SharedDirEntry*>(base);
+        const u64 h = hash_u16(want);
+        u32 idx = static_cast<u32>(h) & s.mask;
+        for (;;) {
+            const SharedDirEntry& e = entries[idx];
+            if (e.name_len == 0) return 0;
+            if (e.hash == h && e.key_len == want.size() &&
+                std::memcmp(base + e.key_off, want.data(), want.size() * sizeof(char16_t)) == 0) {
+                out.assign(reinterpret_cast<const char*>(base + e.name_off), e.name_len);
+                link |= (e.link != 0);
+                return 1;
+            }
+            idx = (idx + 1) & s.mask;
+        }
+    }
+    return -1;
+}
+
+void publish_shared_dir(const std::string& dir, const Listing& l) {
+    if (!win32k::session_active() || !l.settled) return;
+    if (l.names.size() < kMinSharedEntries || l.names.size() > kMaxSharedEntries) return;
+    if (dir.empty() || dir.size() >= sizeof(SharedDirSlot::dir_path)) return;
+
+    u32 cap = 64;
+    while (cap < l.names.size() * 2) cap <<= 1;
+    size_t key_bytes = 0, name_bytes = 0;
+    for (const auto& [k, v] : l.names) {
+        if (k.size() > 65535 || v.text.size() > 65535 || v.text.empty()) return;
+        key_bytes += k.size() * sizeof(char16_t);
+        name_bytes += v.text.size();
+    }
+    const size_t entries_bytes = static_cast<size_t>(cap) * sizeof(SharedDirEntry);
+    const size_t total = entries_bytes + key_bytes + name_bytes;
+    if (total > (4u << 20)) return;  // sanity cap per directory
+
+    auto& cache = win32k::shared_state<SharedFsCache>(win32k::SLOT_FS_CACHE);
+    win32k::UserGuard g;
+    const u32 cur = cache.count.load(std::memory_order_relaxed);
+    if (cur >= kMaxSharedDirs) return;
+    for (u32 i = 0; i < cur; ++i)
+        if (dir == cache.slots[i].dir_path) return;  // already published (keep old slot immutable)
+
+    const u64 block = win32k::shm_alloc(total);
+    if (!block) return;
+    auto* base = reinterpret_cast<u8*>(block);
+    auto* entries = reinterpret_cast<SharedDirEntry*>(base);
+    u32 key_cursor = static_cast<u32>(entries_bytes);
+    u32 name_cursor = static_cast<u32>(entries_bytes + key_bytes);
+    const u32 mask = cap - 1;
+    for (const auto& [k, v] : l.names) {
+        const u64 h = hash_u16(k);
+        u32 idx = static_cast<u32>(h) & mask;
+        while (entries[idx].name_len != 0) idx = (idx + 1) & mask;
+        std::memcpy(base + key_cursor, k.data(), k.size() * sizeof(char16_t));
+        std::memcpy(base + name_cursor, v.text.data(), v.text.size());
+        entries[idx] = {h, key_cursor, name_cursor, static_cast<u16>(k.size()), static_cast<u16>(v.text.size()),
+                        static_cast<u8>(v.link ? 1 : 0), {0, 0, 0}};
+        key_cursor += static_cast<u32>(k.size() * sizeof(char16_t));
+        name_cursor += static_cast<u32>(v.text.size());
+    }
+
+    SharedDirSlot& slot = cache.slots[cur];
+    std::memcpy(slot.dir_path, dir.data(), dir.size() + 1);
+    slot.mtime_sec = l.changed.tv_sec;
+    slot.mtime_nsec = l.changed.tv_nsec;
+    slot.table_addr = block;
+    slot.mask = mask;
+    slot.state.store(2, std::memory_order_release);
+    cache.count.store(cur + 1, std::memory_order_release);
+}
+
+}  // namespace
+
 // Finds the entry of dir whose name matches comp case-insensitively. Sets link if it may be a symbolic link of the host's.
 static bool find_entry(const std::string& dir, const std::string& comp, std::string& out, bool& link) {
     struct stat sb;
@@ -192,26 +322,40 @@ static bool find_entry(const std::string& dir, const std::string& comp, std::str
     }
     if (stat(dir.empty() ? "/" : dir.c_str(), &sb) != 0) return false;
     std::u16string want = fold(widen(comp));
-    std::lock_guard lk(g_listings_mu);
-    if (g_listings.size() > 512) g_listings.clear();
-    Listing& l = g_listings[dir];
-    if (!l.settled || l.changed.tv_sec != sb.st_mtim.tv_sec || l.changed.tv_nsec != sb.st_mtim.tv_nsec) {
-        timespec now;
-        clock_gettime(CLOCK_REALTIME, &now);
-        l.changed = sb.st_mtim;
-        l.settled = (now.tv_sec - sb.st_mtim.tv_sec) * 1000000000ll + now.tv_nsec - sb.st_mtim.tv_nsec > 50000000;
-        l.names.clear();
-        DIR* d = opendir(dir.empty() ? "/" : dir.c_str());
-        if (!d) return false;
-        while (dirent* e = readdir(d))
-            l.names.emplace(fold(widen(e->d_name)), Listing::Name{e->d_name, e->d_type == DT_LNK || e->d_type == DT_UNKNOWN});
-        closedir(d);
+    if (int r = lookup_shared_dir(dir, sb.st_mtim, want, out, link); r >= 0) return r == 1;
+    bool should_publish = false;
+    Listing snapshot_for_publish;
+    bool found = false;
+    {
+        std::lock_guard lk(g_listings_mu);
+        if (g_listings.size() > 512) g_listings.clear();
+        Listing& l = g_listings[dir];
+        if (!l.settled || l.changed.tv_sec != sb.st_mtim.tv_sec || l.changed.tv_nsec != sb.st_mtim.tv_nsec) {
+            timespec now;
+            clock_gettime(CLOCK_REALTIME, &now);
+            l.changed = sb.st_mtim;
+            l.settled = (now.tv_sec - sb.st_mtim.tv_sec) * 1000000000ll + now.tv_nsec - sb.st_mtim.tv_nsec > 50000000;
+            l.names.clear();
+            DIR* d = opendir(dir.empty() ? "/" : dir.c_str());
+            if (!d) return false;
+            while (dirent* e = readdir(d))
+                l.names.emplace(fold(widen(e->d_name)), Listing::Name{e->d_name, e->d_type == DT_LNK || e->d_type == DT_UNKNOWN});
+            closedir(d);
+            if (l.settled && l.names.size() >= kMinSharedEntries && l.names.size() <= kMaxSharedEntries &&
+                dir.size() < sizeof(SharedDirSlot::dir_path) && win32k::session_active()) {
+                snapshot_for_publish = l;
+                should_publish = true;
+            }
+        }
+        auto it = l.names.find(want);
+        if (it != l.names.end()) {
+            out = it->second.text;
+            link |= it->second.link;
+            found = true;
+        }
     }
-    auto it = l.names.find(want);
-    if (it == l.names.end()) return false;
-    out = it->second.text;
-    link |= it->second.link;
-    return true;
+    if (should_publish) publish_shared_dir(dir, snapshot_for_publish);
+    return found;
 }
 
 static bool device_name(const std::u16string& name, std::u16string& dev) {
