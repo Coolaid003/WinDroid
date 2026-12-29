@@ -42,6 +42,7 @@ using CodePtr = std::byte*;
 
 enum class LinkTarget {
     ReturnToDispatcher,
+    FastDispatch,
     ReturnFromRunCode,
     ReadMemory8,
     ReadMemory16,
@@ -81,6 +82,7 @@ enum class LinkTarget {
     GetCNTPCT,
     AddTicks,
     GetTicksRemaining,
+    Count,
 };
 
 struct Relocation {
@@ -117,6 +119,7 @@ struct EmittedBlockInfo {
     std::vector<BlockRelocation> block_relocations;
     FastmemPatches fastmem_patch_info;
     std::vector<LeavingAccess> leaving_accesses;  // by rising address
+    bool cacheable = true;  // false if block embeds a non-relocatable host pointer
 };
 
 struct EmitConfig {
@@ -157,6 +160,9 @@ struct EmitConfig {
 
     // Endianness
     bool always_little_endian;
+
+    // PocketNT: position-independent Windows CP15 lowering for AOT
+    bool inline_windows_cp15 = false;
 
     // Frontend specific callbacks
     FP::FPCR (*descriptor_to_fpcr)(const IR::LocationDescriptor& descriptor);
