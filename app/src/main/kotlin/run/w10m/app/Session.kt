@@ -329,7 +329,7 @@ class Session private constructor(private val context: Context) : Link.Listener 
         link = Link(socket, WIDTH, HEIGHT, this, sound).also { l ->
             device = Device(context, main, l::tell).apply { seen(visible); start() }
             camera.begin(l::tell)
-            wifi.begin(l::tell)
+            wifi.begin(l::tell, l::sendLine)
         }
         windows.checkRemoteImageUpdateInBackground()
         watchSetup(mine)

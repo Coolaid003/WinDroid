@@ -23,6 +23,9 @@ struct Phone {
 };
 inline Phone& phone() { return win32k::shared_state<Phone>(win32k::SLOT_PHONE); }
 
+// True when Windows OS allows outbound traffic over Android's current default network.
+bool network_allowed_by_os();
+
 // For the session's host. False: not such a line.
 bool phone_line(const std::string& line);
 

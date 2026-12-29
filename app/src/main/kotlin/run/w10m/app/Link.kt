@@ -84,6 +84,9 @@ class Link(private val name: String, private var width: Int, private var height:
         send(line)
     }
 
+    /** A one-shot protocol line that must not overwrite the cached state for its prefix letter (e.g. `W back`). */
+    fun sendLine(line: String) = send(line)
+
     fun key(code: Int, down: Boolean) = send("k $code ${if (down) 1 else 0}")
 
     /** Starts a program, as `program<TAB>argument...`. */
@@ -190,6 +193,7 @@ class Link(private val name: String, private var width: Int, private var height:
             }
             line.startsWith("x ") -> listener.onEnded(line != "x 0")
             line.startsWith("W ") -> listener.onWifi(line)
+            line.startsWith("s W ") -> listener.onWifi(line.substring(2))
             line.startsWith("t ") -> line.split(" ").let { listener.onColors(it[1] == "1", it[2].toInt() or (0xFF shl 24)) }
             // The rest is for desktop programs: the caret, the clipboard, a list of windows, sound recording.
         }

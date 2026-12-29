@@ -80,6 +80,7 @@ class MainActivity : Activity() {
         }
         session.camera.onAsk = ::askForCamera
         session.wifi.onAsk = ::askForNames
+        session.wifi.onPanel = ::openWifiPanel
         show(session.state)
 
         // For apps that target 36 Android 16 calls nothing else.
@@ -126,6 +127,29 @@ class MainActivity : Activity() {
     }
 
     private var resumed = false
+    private var wifiPanelOpened = false
+
+    private fun openWifiPanel() {
+        if (!resumed || isFinishing) {
+            session.wifi.panelClosed()
+            return
+        }
+        wifiPanelOpened = true
+        val intents = listOf(
+            Intent(Settings.Panel.ACTION_WIFI),
+            Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY),
+            Intent(Settings.ACTION_WIFI_SETTINGS),
+        )
+        for (i in intents) {
+            try {
+                startActivity(i)
+                return
+            } catch (_: ActivityNotFoundException) {
+            }
+        }
+        wifiPanelOpened = false
+        session.wifi.panelClosed()
+    }
 
     override fun onPause() {
         super.onPause()
@@ -136,6 +160,10 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         resumed = true
+        if (wifiPanelOpened) {
+            wifiPanelOpened = false
+            session.wifi.panelClosed()
+        }
         guide.look()
         askForCamera()
         askForNames()
@@ -236,6 +264,7 @@ class MainActivity : Activity() {
         session.onSoundHint = {}
         session.camera.onAsk = {}
         session.wifi.onAsk = {}
+        session.wifi.onPanel = {}
         session.onNewFrame = { _, _ -> }
         screen.release()
     }
