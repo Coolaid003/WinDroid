@@ -31,6 +31,7 @@
 #include "../log.hpp"
 #include "../spawn.hpp"
 #include "../vm.hpp"
+#include "../wow/wow.hpp"
 #include "session.hpp"
 
 namespace pn::win32k {
@@ -114,7 +115,8 @@ std::shared_ptr<Link> start(std::string& why) {
     auto l = std::make_shared<Link>();
     int sv[2] = {-1, -1}, pid = -1;
     if (ftruncate(mem, kHeader + kRingSize) == 0 &&
-        nt_success(AddressSpace::get().map_view(l->base, kHeader + kRingSize, MEM_MAPPED, PAGE_READWRITE, mem, 0, true, nullptr)) &&
+        nt_success(AddressSpace::get().map_view(l->base, kHeader + kRingSize, MEM_MAPPED, PAGE_READWRITE, mem, 0, true, nullptr,
+                                                wow::active() ? wow::kZeroBits : 0)) &&
         socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) == 0) {
         l->header = reinterpret_cast<Header*>(l->base);
         l->header->exempt = is_start();
@@ -158,7 +160,13 @@ NTSTATUS connect(Escape& e) {
     std::string why;
     if (!l || !l->alive()) l = start(why);
     if (!l) return give_up(why), st::UNSUCCESSFUL;
-    if (is_start()) logf("[start] drawn by GPU %.*s", static_cast<int>(sizeof l->header->name), l->header->name);
+    if (is_start()) {
+        logf("[start] drawn by GPU %.*s", static_cast<int>(sizeof l->header->name), l->header->name);
+    } else {
+        const std::string app = narrow(process().image_path.substr(process().image_path.find_last_of(u'\\') + 1));
+        logf("[gpu] %s (%s) drawn by GPU %.*s", app.c_str(), wow::active() ? "32-bit" : "64-bit",
+             static_cast<int>(sizeof l->header->name), l->header->name);
+    }
     g_links[++g_last] = l;
     e.link = g_last;
     e.p = l->base;
@@ -173,7 +181,8 @@ NTSTATUS add_arena(Link& l, Escape& e) {
     std::vector<int> fds;
     if (recv_fds(l.sock, &number, sizeof number, fds) != sizeof number || !number || fds.size() != 1) return l.alive(), st::NO_MEMORY;
     u64 base = 0;
-    NTSTATUS s = AddressSpace::get().map_view(base, q.size, MEM_MAPPED, PAGE_READWRITE, fds[0], 0, true, nullptr);
+    NTSTATUS s = AddressSpace::get().map_view(base, q.size, MEM_MAPPED, PAGE_READWRITE, fds[0], 0, true, nullptr,
+                                              wow::active() ? wow::kZeroBits : 0);
     ::close(fds[0]);
     if (!nt_success(s)) return s;
     l.arenas.push_back(base);
@@ -268,6 +277,19 @@ NTSTATUS gpu_escape(Escape& e) {
         return st::SUCCESS;
     case Escape::Wait: return wait(*l, e);
     case Escape::Unfit: return unfit(*l, e.a);
+    case Escape::Copy: {
+        if (!e.a || e.a > (64u << 20) || !e.p) return st::INVALID_PARAMETER;
+        auto& as = AddressSpace::get();
+        if (!as.readable(e.p, sizeof(CopyArgs))) return st::ACCESS_VIOLATION;
+        CopyArgs args{};
+        std::memcpy(&args, gp<const void>(e.p), sizeof args);
+        if (!args.dst || !args.src) return st::INVALID_PARAMETER;
+        const bool src_ok = in_session(args.src) || as.readable(args.src, e.a);
+        const bool dst_ok = in_session(args.dst) || as.writable(args.dst, e.a);
+        if (!src_ok || !dst_ok) return st::ACCESS_VIOLATION;
+        std::memcpy(gp<void>(args.dst), gp<const void>(args.src), e.a);
+        return st::SUCCESS;
+    }
     case Escape::Disconnect: {
         std::lock_guard lk(g_mu);
         l->alive();  // counts a loss that nobody has seen yet

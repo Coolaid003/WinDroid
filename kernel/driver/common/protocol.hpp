@@ -50,11 +50,16 @@ enum Features : u8 { Sampled = 1, Target = 2, Blendable = 4, Depth = 8, Vertex =
 // D3DKMTEscape on the GPU adapter: driver-private data for the kernel.
 struct Escape {
     static constexpr u32 kMagic = 0x47544E50;  // "PNTG"
-    enum : u32 { Connect = 1, AddArena, Wake, Wait, Disconnect, Unfit };
+    enum : u32 { Connect = 1, AddArena, Wake, Wait, Disconnect, Unfit, Copy };
     u32 magic, op;
-    u32 a, b;   // AddArena: kind, and out its number. Wait: the submission, milliseconds. Unfit: Lack bits
-    u64 p;      // Connect: out the ring's address. AddArena: size, and out its address
+    u32 a, b;   // AddArena: kind, and out its number. Wait: the submission, milliseconds. Unfit: Lack bits. Copy: byte count
+    u64 p;      // Connect: out the ring's address. AddArena: size, and out its address. Copy: pointer to CopyArgs
     u32 link, pad;  // out of Connect: which Vulkan process, for all the others
+};
+
+struct CopyArgs {
+    u64 dst;
+    u64 src;
 };
 
 // The kernel to the Vulkan process, on their socket; the answer comes with the arena's descriptor.

@@ -50,7 +50,9 @@ bool have_gpu() {
         const char* v = std::getenv("POCKETNT_GPU");  // 0: do without it
         if ((v && *v == '0') || (!v && windows_mobile()) || !gpu_available()) return false;
         ResolvedPath rp;
-        return nt_success(resolve_nt_path(u"\\??\\C:\\Windows\\System32\\pntd3d.dll", rp)) && rp.exists;  // and the driver
+        const std::u16string dll = wow::active() ? u"\\??\\C:\\Windows\\SysArm32\\pntd3d.dll"
+                                                 : u"\\??\\C:\\Windows\\System32\\pntd3d.dll";
+        return nt_success(resolve_nt_path(dll, rp)) && rp.exists;  // and the driver
     }();
     return yes;
 }
@@ -63,6 +65,7 @@ bool chosen_for_gpu() {
         if (!have_gpu()) return false;
         std::string all = std::getenv("POCKETNT_GPU"), me = narrow(process().image_path.substr(process().image_path.rfind(u'\\') + 1));
         if (all == "1") return is_start();
+        if (strcasecmp(all.c_str(), "apps") == 0) return true;
         all = "," + all + ",", me = "," + me + ",";
         return strcasestr(all.c_str(), me.c_str()) != nullptr;
     }();
