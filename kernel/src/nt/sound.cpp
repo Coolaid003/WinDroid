@@ -182,6 +182,81 @@ void sound_init() {
     announce(u"ROOT\\PNTSPEAKER\\0000", {}, kPluginInterface, u"",
                    {{kFriendlyName, kTypeString, chars}, {kFactory, kTypeGuid, {kPlugin.b, kPlugin.b + 16}}, {kDirection, kTypeUint32, {0, 0, 0, 0}},
                     {kFormat, kTypeBinary, {bytes, bytes + sizeof format}}}, true);
+
+    // Re-announce persisted Render SWD\MMDEVAPI endpoints from the registry. AudioEndpointBuilder only calls
+    // SwDeviceCreate on first-ever creation, while MMDevices\Audio\Render\* persists across reboots; without this,
+    // PhoneAudioSes / MMDevAPI / XAudio2 fail with ERROR_NOT_FOUND (0x80070490) on subsequent sessions.
+    constexpr Guid kAudioRenderInterface = guid("e6327cad-dcec-4949-ae8a-991e976a79d2");
+    constexpr Key kDeviceDesc = {guid("a45c254e-df1c-4efd-8020-67d146a850e0"), 2};
+    constexpr Key kIfFriendlyName = {guid("026e516e-b814-414b-83cd-856d6fef4822"), 2};
+    constexpr Key kEndpointId = {guid("9c119480-ddc2-4954-a150-5bd240d454ad"), 0};
+    constexpr Key kFormFactor = {guid("1da5d803-d492-4edd-8c23-e0c0ffee7f0e"), 0};
+    constexpr Key kIconPath = {guid("259abffc-50a7-47ce-af08-68c9a7d73366"), 12};
+    constexpr Key kInLocalMachine = {guid("78c34fc8-104a-4aca-9ea4-524d52996e57"), 90};
+    constexpr Key kIsDefault = {guid("a8b865dd-2e3d-4094-ad97-e593a70c75d6"), 17};
+    auto str_bytes = [](const std::u16string& s) {
+        std::vector<u8> v(s.size() * 2 + 2, 0);
+        std::memcpy(v.data(), s.data(), s.size() * 2);
+        return v;
+    };
+    auto read_reg_str = [](const RegValue* v) -> std::u16string {
+        if (!v || v->data.size() < 2) return {};
+        std::u16string s(v->data.size() / 2, 0);
+        std::memcpy(s.data(), v->data.data(), s.size() * 2);
+        while (!s.empty() && s.back() == 0) s.pop_back();
+        return s;
+    };
+    const std::vector<u8> dev_true = {0xFF};
+    struct SavedRender {
+        std::u16string dev_id, ep_id, desc, icon;
+        u32 form_factor = 1;
+    };
+    std::vector<SavedRender> saved_renders;
+    {
+        RegistryLock lk;
+        std::shared_ptr<RegNode> render;
+        if (nt_success(reg_open(u"\\REGISTRY\\MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\MMDevices\\Audio\\Render", false, render))) {
+            reg_load(*render);
+            for (const auto& k : render->kids) {
+                if (k->deleted) continue;
+                reg_load(*k);
+                RegNode* props = reg_child(*k, u"Properties");
+                if (!props) continue;
+                reg_load(*props);
+                const std::u16string dev_id = read_reg_str(reg_value(*props, u"{9c119480-ddc2-4954-a150-5bd240d454ad},2"));
+                if (dev_id.empty() || upcase(dev_id).find(u"SWD\\MMDEVAPI\\") != 0) continue;
+                SavedRender r;
+                r.dev_id = dev_id;
+                r.ep_id = dev_id.substr(std::size(u"SWD\\MMDEVAPI\\") - 1);
+                r.desc = read_reg_str(reg_value(*props, u"{a45c254e-df1c-4efd-8020-67d146a850e0},2"));
+                if (r.desc.empty()) r.desc = u"Speakers";
+                r.icon = read_reg_str(reg_value(*props, u"{259abffc-50a7-47ce-af08-68c9a7d73366},12"));
+                if (r.icon.empty()) r.icon = u"%windir%\\system32\\mmres.dll,-3010";
+                if (const RegValue* ff = reg_value(*props, u"{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},0"); ff && ff->data.size() >= 4)
+                    std::memcpy(&r.form_factor, ff->data.data(), 4);
+                saved_renders.push_back(std::move(r));
+            }
+        }
+    }
+    for (const SavedRender& r : saved_renders) {
+        const std::vector<u8> r_name = str_bytes(r.desc + u" (Phone)");
+        const std::vector<u8> r_desc = str_bytes(r.desc);
+        const std::vector<u8> r_ep = str_bytes(r.ep_id);
+        const std::vector<u8> r_icon = str_bytes(r.icon);
+        std::vector<u8> r_ff(4);
+        std::memcpy(r_ff.data(), &r.form_factor, 4);
+        announce(r.dev_id,
+                 {{kFriendlyName, kTypeString, r_name}, {kDeviceDesc, kTypeString, r_desc},
+                  {kIconPath, kTypeString, r_icon}, {kInLocalMachine, kTypeBoolean, dev_true},
+                  {kIsDefault, kTypeBoolean, dev_true}, {kFormFactor, kTypeUint32, r_ff},
+                  {kEndpointId, kTypeString, r_ep}},
+                 kAudioRenderInterface, u"",
+                 {{kFriendlyName, kTypeString, r_name}, {kIfFriendlyName, kTypeString, r_name},
+                  {kDeviceDesc, kTypeString, r_desc}, {kIconPath, kTypeString, r_icon},
+                  {kInLocalMachine, kTypeBoolean, dev_true}, {kIsDefault, kTypeBoolean, dev_true},
+                  {kFormFactor, kTypeUint32, r_ff}, {kEndpointId, kTypeString, r_ep}},
+                 false);
+    }
     {
         RegistryLock lk;
         std::shared_ptr<RegNode> key;  // not there before the volume was changed for the first time
