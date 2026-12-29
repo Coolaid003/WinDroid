@@ -131,13 +131,6 @@ void EmitIR<IR::Opcode::A32CoprocSendTwoWords>(oaknut::CodeGenerator& code, Emit
     const auto opc = static_cast<unsigned>(coproc_info[2]);
     const auto CRm = static_cast<A32::CoprocReg>(coproc_info[3]);
 
-    if (ctx.conf.inline_windows_cp15 && coproc_num == 15 && !two && !opc && CRm == A32::CoprocReg::C9) {
-        auto Xvalue = ctx.reg_alloc.WriteX(inst);
-        RegAlloc::Realize(Xvalue);
-        code.MRS(Xvalue, oaknut::SystemReg::CNTVCT_EL0);
-        return;
-    }
-
     std::shared_ptr<A32::Coprocessor> coproc = ctx.conf.coprocessors[coproc_num];
     if (!coproc) {
         EmitCoprocessorException();

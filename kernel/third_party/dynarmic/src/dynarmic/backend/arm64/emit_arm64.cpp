@@ -276,6 +276,7 @@ EmittedBlockInfo EmitArm64(oaknut::CodeGenerator& code, IR::Block block, const E
         reg_alloc.AssertAllUnlocked();
 
         if (conf.very_verbose_debugging_output) {
+            ebi.cacheable = false;
             EmitVerboseDebuggingOutput(code, ctx);
         }
     }

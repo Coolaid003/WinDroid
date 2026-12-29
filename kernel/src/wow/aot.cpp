@@ -43,10 +43,15 @@ namespace {
 
 constexpr char kAotMagic[8] = {'P', 'N', 'T', 'A', 'O', 'T', '0', '2'};
 constexpr u32 kAotVersion = 2;
+constexpr u32 kAotFlagPrecompileComplete = 1u << 0;  // written by offline --aot (distinguishes full precompile from partial runtime cache)
 constexpr size_t kMaxAotFileBytes = 320u << 20;       // 320 MiB sanity cap per module file (mmap'd on demand)
 constexpr size_t kMaxModuleCodeBytes = 256u << 20;    // effectively unlimited ARM64 code per module
 constexpr size_t kMaxModuleBlocks = 2000000;          // effectively unlimited blocks per module
 constexpr size_t kMaxTrackedModules = 512;
+
+static_assert(sizeof(Dynarmic::A32::AotReloc) == 8);
+static_assert(sizeof(Dynarmic::A32::AotBlockLink) == 16);
+static_assert(sizeof(Dynarmic::A32::AotLeaving) == 16);
 
 struct AotFileHeader {
     char magic[8];
@@ -187,6 +192,7 @@ bool write_empty_aot_sentinel(const AotModule& mod, u64 abi_hash) {
     AotFileHeader hdr{};
     std::memcpy(hdr.magic, kAotMagic, sizeof kAotMagic);
     hdr.version = kAotVersion;
+    hdr.flags = kAotFlagPrecompileComplete;
     hdr.abi_hash = abi_hash;
     hdr.device = mod.origin.device;
     hdr.inode = mod.origin.inode;
@@ -198,9 +204,9 @@ bool write_empty_aot_sentinel(const AotModule& mod, u64 abi_hash) {
     hdr.block_count = 0;
     hdr.payload_hash = fnv1a_64("", 0);
     std::string tmp = aot_dir_path + "/new.XXXXXX";
-    int fd = mkstemp(tmp.data());
+    int fd = mkostemp(tmp.data(), O_CLOEXEC);
     if (fd < 0) return false;
-    const bool ok = write_all(fd, &hdr, sizeof hdr) && rename(tmp.c_str(), mod.aot_path.c_str()) == 0;
+    const bool ok = write_all(fd, &hdr, sizeof hdr) && fdatasync(fd) == 0 && rename(tmp.c_str(), mod.aot_path.c_str()) == 0;
     ::close(fd);
     if (!ok) unlink(tmp.c_str());
     return ok;
@@ -208,23 +214,41 @@ bool write_empty_aot_sentinel(const AotModule& mod, u64 abi_hash) {
 
 bool make_origin(int fd, u64 base, u32 image_size, FileOrigin& out);
 
+bool read_aot_header(const std::string& path, AotFileHeader& hdr, size_t& file_bytes) {
+    int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    struct stat sb;
+    const bool ok = fstat(fd, &sb) == 0 && sb.st_size >= static_cast<off_t>(sizeof hdr) &&
+                    static_cast<size_t>(sb.st_size) <= kMaxAotFileBytes &&
+                    pread(fd, &hdr, sizeof hdr, 0) == static_cast<ssize_t>(sizeof hdr);
+    ::close(fd);
+    if (!ok) return false;
+    file_bytes = static_cast<size_t>(sb.st_size);
+    return true;
+}
+
 bool is_aot_fresh_fast(const std::string& host_path, int src_fd, u32 image_size, u64 abi_hash) {
     if (aot_dir_path.empty() || !abi_hash || src_fd < 0) return false;
     u64 base = 0;
     if (!peek_shared_base_32(host_path, src_fd, base)) return false;
     FileOrigin origin{};
     if (!make_origin(src_fd, base, image_size, origin)) return false;
-    const std::string aot_path = module_stem(host_path) + ".aot";
-    int fd = ::open(aot_path.c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return false;
-    struct stat sb;
     AotFileHeader hdr{};
-    const bool ok = fstat(fd, &sb) == 0 && sb.st_size >= static_cast<off_t>(sizeof hdr) &&
-                    static_cast<size_t>(sb.st_size) <= kMaxAotFileBytes &&
-                    pread(fd, &hdr, sizeof hdr, 0) == static_cast<ssize_t>(sizeof hdr) &&
-                    validate_header(hdr, static_cast<size_t>(sb.st_size), origin, abi_hash, true);
-    ::close(fd);
-    return ok;
+    size_t file_bytes = 0;
+    return read_aot_header(module_stem(host_path) + ".aot", hdr, file_bytes) &&
+           (hdr.flags & kAotFlagPrecompileComplete) != 0 &&
+           validate_header(hdr, file_bytes, origin, abi_hash, true);
+}
+
+bool has_valid_other_base_aot(const std::string& path, const FileOrigin& origin, u64 abi_hash) {
+    AotFileHeader hdr{};
+    size_t file_bytes = 0;
+    if (!read_aot_header(path, hdr, file_bytes)) return false;
+    if (std::memcmp(hdr.magic, kAotMagic, sizeof kAotMagic) != 0 || hdr.version != kAotVersion) return false;
+    if (hdr.abi_hash != abi_hash || hdr.block_count == 0 || hdr.image_base == origin.image_base) return false;
+    return hdr.device == origin.device && hdr.inode == origin.inode && hdr.file_size == origin.file_size &&
+           hdr.ctime_sec == origin.ctime_sec && hdr.ctime_nsec == origin.ctime_nsec &&
+           hdr.image_size == origin.image_size;
 }
 
 bool decode_record_view(const u8* map_base, size_t map_size, u32 offset, u32 size, Dynarmic::A32::AotBlockView& out) {
@@ -258,6 +282,7 @@ bool decode_record_view(const u8* map_base, size_t map_size, u32 offset, u32 siz
 }
 
 bool mmap_aot_file(const std::string& path, const FileOrigin& expect, u64 expect_abi, AotModule& mod) {
+    if (!expect_abi) return false;
     int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return false;
     struct stat sb;
@@ -285,7 +310,8 @@ bool mmap_aot_file(const std::string& path, const FileOrigin& expect, u64 expect
 }
 
 bool load_aot_blocks_for_merge(const std::string& path, const FileOrigin& expect, u64 expect_abi,
-                               std::vector<Dynarmic::A32::AotBlock>& out) {
+                               std::vector<Dynarmic::A32::AotBlock>& out, u32* out_flags = nullptr,
+                               size_t* out_file_bytes = nullptr) {
     int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return false;
     struct stat sb;
@@ -328,11 +354,13 @@ bool load_aot_blocks_for_merge(const std::string& path, const FileOrigin& expect
         b.leaving.assign(v.leaving, v.leaving + v.leaving_count);
         out.push_back(std::move(b));
     }
+    if (out_flags) *out_flags = hdr.flags;
+    if (out_file_bytes) *out_file_bytes = sz;
     return true;
 }
 
-bool serialize_aot_buffer(const FileOrigin& origin, u64 abi_hash, std::vector<Dynarmic::A32::AotBlock>& blocks,
-                          std::vector<u8>& out) {
+bool serialize_aot_buffer(const FileOrigin& origin, u64 abi_hash, u32 flags,
+                          std::vector<Dynarmic::A32::AotBlock>& blocks, std::vector<u8>& out) {
     // Sort blocks ascending by location so mmap readers can O(log N) binary-search directly.
     std::sort(blocks.begin(), blocks.end(),
               [](const Dynarmic::A32::AotBlock& a, const Dynarmic::A32::AotBlock& b) { return a.location < b.location; });
@@ -350,6 +378,8 @@ bool serialize_aot_buffer(const FileOrigin& origin, u64 abi_hash, std::vector<Dy
                                      b.relocs.size() * sizeof(Dynarmic::A32::AotReloc) +
                                      b.links.size() * sizeof(Dynarmic::A32::AotBlockLink) +
                                      b.leaving.size() * sizeof(Dynarmic::A32::AotLeaving));
+        const size_t next_file_bytes = sizeof(AotFileHeader) + (keep.size() + 1) * sizeof(AotIndexEntry) + records_bytes + rec_sz;
+        if (next_file_bytes > kMaxAotFileBytes) break;
         code_bytes += b.code.size();
         records_bytes += rec_sz;
         keep.push_back(i);
@@ -397,6 +427,7 @@ bool serialize_aot_buffer(const FileOrigin& origin, u64 abi_hash, std::vector<Dy
     AotFileHeader hdr{};
     std::memcpy(hdr.magic, kAotMagic, sizeof kAotMagic);
     hdr.version = kAotVersion;
+    hdr.flags = flags;
     hdr.abi_hash = abi_hash;
     hdr.device = origin.device;
     hdr.inode = origin.inode;
@@ -412,7 +443,8 @@ bool serialize_aot_buffer(const FileOrigin& origin, u64 abi_hash, std::vector<Dy
 }
 
 bool merge_and_save_aot_file(const AotModule& mod, u64 abi_hash, std::vector<Dynarmic::A32::AotBlock>&& fresh,
-                             size_t* saved_blocks = nullptr, size_t* saved_bytes = nullptr) {
+                             size_t* saved_blocks = nullptr, size_t* saved_bytes = nullptr,
+                             bool precompile_complete = false, bool replace = false) {
     if (aot_dir_path.empty() || !abi_hash || fresh.empty() || mod.dirty.load(std::memory_order_relaxed)) return false;
 
     int lfd = ::open(mod.lock_path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
@@ -420,7 +452,11 @@ bool merge_and_save_aot_file(const AotModule& mod, u64 abi_hash, std::vector<Dyn
     flock(lfd, LOCK_EX);
 
     std::vector<Dynarmic::A32::AotBlock> existing;
-    load_aot_blocks_for_merge(mod.aot_path, mod.origin, abi_hash, existing);
+    u32 existing_flags = 0;
+    size_t existing_file_bytes = 0;
+    if (!replace) {
+        load_aot_blocks_for_merge(mod.aot_path, mod.origin, abi_hash, existing, &existing_flags, &existing_file_bytes);
+    }
 
     std::unordered_set<u64> seen;
     seen.reserve(existing.size() + fresh.size());
@@ -438,10 +474,12 @@ bool merge_and_save_aot_file(const AotModule& mod, u64 abi_hash, std::vector<Dyn
         ++added;
     }
 
+    const u32 merged_flags = (replace ? 0u : existing_flags) | (precompile_complete ? kAotFlagPrecompileComplete : 0u);
+    const bool need_write = replace || added > 0 || (precompile_complete && !(existing_flags & kAotFlagPrecompileComplete));
     bool ok = false;
-    if (added > 0) {
+    if (need_write) {
         std::vector<u8> serialized;
-        if (serialize_aot_buffer(mod.origin, abi_hash, existing, serialized)) {
+        if (serialize_aot_buffer(mod.origin, abi_hash, merged_flags, existing, serialized)) {
             std::string tmp = aot_dir_path + "/new.XXXXXX";
             int tfd = mkostemp(tmp.data(), O_CLOEXEC);
             if (tfd >= 0) {
@@ -456,7 +494,7 @@ bool merge_and_save_aot_file(const AotModule& mod, u64 abi_hash, std::vector<Dyn
     } else {
         ok = true;
         if (saved_blocks) *saved_blocks = existing.size();
-        if (saved_bytes) *saved_bytes = code_bytes;
+        if (saved_bytes) *saved_bytes = existing_file_bytes ? existing_file_bytes : code_bytes;
     }
 
     ::close(lfd);
@@ -486,10 +524,7 @@ void persist_batch(std::vector<Dynarmic::A32::AotBlock>&& batch) {
         // Skip runtime rewrites for large pre-compiled .aot files (> 4 MiB) or relocated modules whose canonical
         // fixed-base .aot file already exists on disk (prevents clobbering fixed-base caches).
         if (m->map_size > (4u << 20)) continue;
-        if (!m->map_base) {
-            struct stat sb;
-            if (stat(m->aot_path.c_str(), &sb) == 0 && sb.st_size > static_cast<off_t>(sizeof(AotFileHeader))) continue;
-        }
+        if (!m->map_base && has_valid_other_base_aot(m->aot_path, m->origin, abi)) continue;
         size_t total_blks = 0, total_bytes = 0;
         if (merge_and_save_aot_file(*m, abi, std::move(list), &total_blks, &total_bytes)) {
             const auto slash = m->host_path.find_last_of('/');
@@ -599,8 +634,9 @@ void aot_module_mapped(const Section& sec, u64 base) {
     mod->exec_ranges = std::move(ranges);
 
     // Zero-copy mmap of the sorted index + ARM64 blocks (takes ~0.05 ms; Linux shares pages across processes).
+    // Early modules mapped before the first Jit initializes g_abi_hash are mapped lazily in aot_set_abi_hash().
     const u64 abi = g_abi_hash.load(std::memory_order_acquire);
-    if (mmap_aot_file(mod->aot_path, mod->origin, abi, *mod)) {
+    if (abi && mmap_aot_file(mod->aot_path, mod->origin, abi, *mod)) {
         const auto slash = mod->host_path.find_last_of('/');
         const char* name = slash == std::string::npos ? mod->host_path.c_str() : mod->host_path.c_str() + slash + 1;
         PN_INFO("[aot] mapped %s: %u blocks (%zu KB)", name, mod->block_count, mod->map_size >> 10);
@@ -621,8 +657,9 @@ void aot_module_mapped(const Section& sec, u64 base) {
     }
     AotModule* published = mod.release();  // intentionally lives for process lifetime for lock-free reads
     g_module_slots[n] = published;
+    const u64 end_addr = std::min<u64>(u64{published->origin.image_base} + std::max<u32>(published->origin.image_size, 1), 1ull << 32);
     const u32 p0 = published->origin.image_base >> 16;
-    const u32 p1 = (published->origin.image_base + std::max<u32>(published->origin.image_size, 1) - 1) >> 16;
+    const u32 p1 = static_cast<u32>((end_addr - 1) >> 16);
     for (u32 pg = p0; pg <= p1 && pg < 65536u; ++pg) {
         g_page_mod[pg].store(published, std::memory_order_release);
     }
@@ -653,7 +690,7 @@ bool aot_lookup_block(u64 location, Dynarmic::A32::AotBlockView& out) {
     const AotModule* m = g_page_mod[pc >> 16].load(std::memory_order_acquire);
     if (!m || m->map_abi_hash.load(std::memory_order_acquire) != abi || !m->map_base ||
         m->dirty.load(std::memory_order_relaxed) || pc < m->origin.image_base ||
-        pc >= m->origin.image_base + m->origin.image_size) {
+        u64{pc} >= u64{m->origin.image_base} + m->origin.image_size) {
         return false;
     }
     const AotIndexEntry* begin = m->index;
@@ -734,11 +771,12 @@ struct OfflineMemory final : Dynarmic::A32::UserCallbacks {
     std::optional<u32> MemoryReadCode(u32 at) override {
         if (!ranges || !img_bytes || at < img_base) return std::nullopt;
         const u32 rva = at - img_base;
-        if (u64{rva} + 4 > img_size) return std::nullopt;
+        if (u64{rva} + 2 > img_size) return std::nullopt;
         for (const auto& r : *ranges) {
-            if (at >= r.start && u64{at} + 4 <= r.end) {
+            if (at >= r.start && u64{at} + 2 <= r.end) {
+                const size_t avail = static_cast<size_t>(std::min<u64>(4, std::min<u64>(r.end - at, u64{img_size} - rva)));
                 u32 v = 0;
-                std::memcpy(&v, img_bytes + rva, 4);
+                std::memcpy(&v, img_bytes + rva, avail);
                 return v;
             }
         }
@@ -762,12 +800,12 @@ struct OfflineMemory final : Dynarmic::A32::UserCallbacks {
 void collect_pe_seeds(const u8* mem, u64 base, const ImageInfo& img, const std::vector<ExecRange>& ranges, std::vector<u32>& out) {
     auto in_exec = [&](u32 pc) {
         for (const auto& r : ranges)
-            if (pc >= r.start && pc + 2 <= r.end) return true;
+            if (pc >= r.start && u64{pc} + 2 <= r.end) return true;
         return false;
     };
     auto add_rva = [&](u32 rva) {
-        const u32 pc = static_cast<u32>(base + (rva & ~1u));
-        if (in_exec(pc)) out.push_back(pc);
+        const u64 pc = base + (rva & ~1u);
+        if (pc < (1ull << 32) && in_exec(static_cast<u32>(pc))) out.push_back(static_cast<u32>(pc));
     };
 
     if (img.entry_rva) add_rva(img.entry_rva);
@@ -775,7 +813,7 @@ void collect_pe_seeds(const u8* mem, u64 base, const ImageInfo& img, const std::
 
     u32 lfanew = 0;
     std::memcpy(&lfanew, mem + 0x3C, 4);
-    if (lfanew + 0x18 + 0x70 > img.size_of_headers) return;
+    if (u64{lfanew} + 0x18 + 0x70 > img.size_of_headers) return;
     const u8* oh = mem + lfanew + 24;
     u16 magic = 0;
     std::memcpy(&magic, oh, 2);
@@ -850,13 +888,14 @@ bool precompile_one(const std::u16string& nt_path, OfflineMemory& mem_cb, Dynarm
     mod.origin = origin;
     mod.exec_ranges = ranges;
 
-    // Fast-skip if an up-to-date PNTAOT02 file for this exact DLL + base + ABI already exists (unless forced).
+    // Fast-skip if an up-to-date offline-precompiled PNTAOT02 file for this exact DLL + base + ABI already exists (unless forced).
     if (!force) {
-        AotModule existing_mod;
-        if (mmap_aot_file(mod.aot_path, mod.origin, jit.AotAbiHash(), existing_mod)) {
-            const size_t blks = existing_mod.block_count;
-            const size_t kb = existing_mod.map_size >> 10;
-            munmap(const_cast<u8*>(existing_mod.map_base), existing_mod.map_size);
+        AotFileHeader hdr{};
+        size_t file_bytes = 0;
+        if (read_aot_header(mod.aot_path, hdr, file_bytes) && (hdr.flags & kAotFlagPrecompileComplete) != 0 &&
+            validate_header(hdr, file_bytes, mod.origin, jit.AotAbiHash(), true)) {
+            const size_t blks = hdr.block_count;
+            const size_t kb = file_bytes >> 10;
             const size_t cur = done_counter.fetch_add(1) + 1;
             std::lock_guard lk(g_cli_io_mu);
             std::fprintf(stderr, "[aot] %-28s %6zu blks %5zu KB | cached\n", name, blks, kb);
@@ -927,7 +966,7 @@ bool precompile_one(const std::u16string& nt_path, OfflineMemory& mem_cb, Dynarm
     mem_cb.img_bytes = nullptr;
 
     size_t saved_blks = 0, saved_bytes = 0;
-    const bool saved = merge_and_save_aot_file(mod, jit.AotAbiHash(), std::move(all_fresh), &saved_blks, &saved_bytes);
+    const bool saved = merge_and_save_aot_file(mod, jit.AotAbiHash(), std::move(all_fresh), &saved_blks, &saved_bytes, true, force);
     if (!saved) write_empty_aot_sentinel(mod, jit.AotAbiHash());
     const auto comp_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
     const size_t cur = done_counter.fetch_add(1) + 1;
@@ -1052,7 +1091,11 @@ int aot_precompile_cli(const std::string& root, const std::string& target) {
             ResolvedPath rp;
             if (nt_success(resolve_nt_path(t, rp)) && rp.exists) todo.push_back(t);
         }
-        collect_arm32_recursive(root + "/Data/PROGRAMS/WINDOWSAPPS", root, 0, abi_hash, false, skipped, todo);
+        if (access((root + "/Data/PROGRAMS/WINDOWSAPPS").c_str(), F_OK) == 0) {
+            collect_arm32_recursive(root + "/Data/PROGRAMS/WINDOWSAPPS", root, 0, abi_hash, false, skipped, todo);
+        } else {
+            collect_arm32_recursive(root + "/Data/Programs/WindowsApps", root, 0, abi_hash, false, skipped, todo);
+        }
         collect_arm32_recursive(root + "/Programs", root, 0, abi_hash, false, skipped, todo);
         collect_arm32_recursive(root + "/WPSystem", root, 0, abi_hash, false, skipped, todo);
     } else {

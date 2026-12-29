@@ -22,6 +22,7 @@ struct AotBlockLink {
 
 struct AotLeaving {
     std::uint32_t code_offset;
+    std::uint32_t reserved;
     std::uint64_t location;  // LocationDescriptor
 };
 

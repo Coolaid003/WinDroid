@@ -559,7 +559,7 @@ std::uint64_t A32AddressSpace::ComputeAotAbiHash(const A32::UserConfig& conf) {
         h *= 1099511628211ull;
     };
     mix(0x504E54414F543031ull);  // "PNTAOT01"
-    mix(1);                      // format version
+    mix(2);                      // format version
     mix(static_cast<u64>(conf.arch_version));
     mix(static_cast<u64>(conf.optimizations));
     mix(conf.unsafe_optimizations ? 1 : 0);
@@ -567,14 +567,25 @@ std::uint64_t A32AddressSpace::ComputeAotAbiHash(const A32::UserConfig& conf) {
     mix(conf.always_little_endian ? 1 : 0);
     mix(conf.enable_cycle_counting ? 1 : 0);
     mix(conf.check_halt_on_memory_access ? 1 : 0);
+    mix(conf.fastmem_pointer.has_value() ? 1 : 0);
+    mix(conf.recompile_on_fastmem_failure ? 1 : 0);
     mix(conf.leave_on_fastmem_failure ? 1 : 0);
     mix(conf.inline_windows_cp15 ? 1 : 0);
+    mix(conf.very_verbose_debugging_output ? 1 : 0);
+    mix(conf.global_monitor != nullptr ? 1 : 0);
+    mix(conf.page_table != nullptr ? 1 : 0);
     mix((conf.host.crc32 ? 1u : 0u) | (conf.host.aes ? 2u : 0u) | (conf.host.pmull ? 4u : 0u) |
         (conf.host.sha1 ? 8u : 0u) | (conf.host.sha2 ? 16u : 0u));
     mix(sizeof(A32JitState));
     mix(offsetof(A32JitState, regs));
     mix(offsetof(A32JitState, upper_location_descriptor));
+    mix(offsetof(A32JitState, cpsr_nzcv));
+    mix(offsetof(A32JitState, cpsr_q));
+    mix(offsetof(A32JitState, cpsr_jaifm));
+    mix(offsetof(A32JitState, cpsr_ge));
     mix(offsetof(A32JitState, ext_regs));
+    mix(offsetof(A32JitState, fpsr));
+    mix(offsetof(A32JitState, fpsr_nzcv));
     mix(offsetof(A32JitState, exclusive_state));
     mix(offsetof(A32JitState, exclusive_address));
     mix(offsetof(A32JitState, exclusive_value));
@@ -584,6 +595,7 @@ std::uint64_t A32AddressSpace::ComputeAotAbiHash(const A32::UserConfig& conf) {
     mix(offsetof(StackLayout, spill));
     mix(offsetof(StackLayout, rsb_ptr));
     mix(offsetof(StackLayout, check_bit));
+    mix(RSBCount);
     mix(static_cast<u64>(LinkTarget::Count));
     mix(FastDispatchTableSize);
     return h;
@@ -617,7 +629,7 @@ void A32AddressSpace::RecordAotBlock(const IR::Block& block, const EmittedBlockI
     }
     rec.leaving.reserve(block_info.leaving_accesses.size());
     for (const auto& lv : block_info.leaving_accesses) {
-        rec.leaving.push_back({static_cast<u32>(lv.code_offset), lv.location.Value()});
+        rec.leaving.push_back({static_cast<u32>(lv.code_offset), 0, lv.location.Value()});
     }
     recorded_aot_blocks.push_back(std::move(rec));
     ++aot_stats.recorded_blocks;

@@ -265,6 +265,8 @@ std::optional<u32> Memory::MemoryReadCode(u32 at) {
 
 bool Memory::LookupAotBlock(u64 location, jit::AotBlockView& out) {
     if (!aot_lookup_block(location, out)) return false;
+    // Match MemoryReadCode: request a deferred cache clear before TryLoadAotBlock can clear synchronously mid-Run().
+    if (cpu->jit->Done().bytes > kCodeCache - (3u << 20)) cpu->jit->ClearCache();
     const u32 pc = static_cast<u32>(location);
     const u32 first_page = pc >> 12;
     const u32 last_page = (pc + std::max<u32>(out.guest_size, 1) - 1) >> 12;
@@ -557,8 +559,19 @@ void code_changed(u64 start, u64 size, bool aot_invalidate) {
         if (Cpu* cpu = p.load()) cpu->jit->InvalidateCacheRange(from, len);
 }
 
-void log_engine() {
+void flush_aot() {
+    if (!aot_enabled()) return;
+    for (int i = 0; i < kCpus; ++i) {
+        if (g_taken[i / 64].load(std::memory_order_acquire) & (1ull << (i % 64))) continue;
+        if (Cpu* cpu = g_cpus[i].load(std::memory_order_acquire)) {
+            auto rem = cpu->jit->DrainRecordedAotBlocks();
+            if (!rem.empty()) aot_submit_blocks(std::move(rem));
+        }
+    }
     aot_flush();
+}
+
+void log_engine() {
     u32 pages = 0;
     for (auto& w : g_code_pages) pages += static_cast<u32>(__builtin_popcountll(w.load()));
     for (auto& p : g_cpus)
