@@ -21,7 +21,7 @@ struct Policy {
 };
 constexpr Policy kPolicies[] = {
     {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}, 128, 50, 0},  // ::1
-    {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF}, 96, 35, 4},        // IPv4
+    {{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF}, 96, 45, 4},        // IPv4: prefer over IPv6 when reachable (EdgeHTML/WinINet lacks fast Happy Eyeballs on black-holed IPv6 Wi-Fi)
     {{}, 96, 1, 3},                                                 // IPv4 compatible
     {{0x20, 0x01}, 32, 5, 5},                                       // Teredo
     {{0x20, 0x02}, 16, 30, 2},                                      // 6to4
