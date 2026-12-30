@@ -325,6 +325,7 @@ class Session private constructor(private val context: Context) : Link.Listener 
                     later { become(State.Unpacking(Windows.Work.COMPILE, done, amount = detail, counter = counter)) }
                 }
                 if (round != mine) return@Thread
+                windows.enableWp7FastAppSwitching()
                 later {
                     // The time this took does not count between restarts, or a Windows that never comes up would be
                     // started for ever when the drive is put back each time.
