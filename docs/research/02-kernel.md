@@ -1220,7 +1220,7 @@ for the properties of the cards in place of ndis.sys, `nt/wifi.cpp` answers Wlan
 (`\\.\NativeWiFiP`, which only services and administrators can open), and our service `pntwifi.dll` (`driver/wifi`) asks WlanSvc
 to join the network that Android is on.
 When the drive has no WlanSvc or pntwifi, or when they are disabled, there is no Wi-Fi card and everything goes over Ethernet
-(`wifi_init`); in tests, `POCKETNT_WIFI=1` or `0` replaces this decision. Test: `wifi`. For details see 10-wifi.md.
+(`wifi_init`); in tests, `POCKETNT_WIFI=1` or `0` replaces this decision. Tests: `wifi`, `join`. For details see 10-wifi.md.
 
 ### Battery and power settings (nt/power.cpp)
 

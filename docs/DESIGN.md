@@ -443,10 +443,11 @@ the memory when idle.
 The everyday functions of the Store apps are taken over by ARM64 apps of our own (`apps/`: calculator, photos, notes, clock,
 browser; in progress).
 
-### 3.12 Wi-Fi (in progress)
-Previously WlanSvc and other services were disabled in the image, and Windows had no wireless adapter; the network goes through
-Android's sockets. The task is to let Windows show Android's current Wi-Fi,
-and to hand "connect to a network" to Android, where the user confirms it. An ordinary app cannot switch networks silently.
+### 3.12 Wi-Fi (works in the virtual machine, not tested with real Wi-Fi)
+Windows' own Wi-Fi service and pages show Android's current Wi-Fi; the traffic goes through Android's sockets as before. "Connect to
+a network" and the switch are handed to Android, whose own list opens and where the user confirms it: an ordinary app cannot switch
+networks silently. Windows is online whenever the phone is, whatever its Wi-Fi service makes of it. For the services no new image is
+needed. See research/10-wifi.md.
 
 ### 3.13 Camera (works in the virtual machine, not tested on a real phone)
 The phone's cameras become video devices of Windows through a media source of our own, `pntcamera.dll`: Camera2 takes the pictures
