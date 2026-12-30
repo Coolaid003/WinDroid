@@ -40,7 +40,23 @@ class Session private constructor(private val context: Context) : Link.Listener 
     val windows = Windows(context)
     /** Highest refresh rate reported by the active Android display, updated by MainActivity. */
     @Volatile var displayMaxRefreshRate: Int = 60
+    /** Physical portrait display dimensions and top status-bar/cutout inset, updated by MainActivity. */
+    @Volatile var displayWidth: Int = WIDTH
+    @Volatile var displayHeight: Int = HEIGHT
+    @Volatile var displayTopInset: Int = 0
+    /** Resolution locked in for the current (or last started) Windows session. */
+    @Volatile var sessionWidth: Int = WIDTH
+        private set
+    @Volatile var sessionHeight: Int = HEIGHT
+        private set
     fun targetRefreshRate(): Int = windows.effectiveRefreshRate(displayMaxRefreshRate)
+    fun targetResolution(): Pair<Int, Int> = resolveResolution(
+        native = windows.nativeResolution,
+        extendCutout = windows.extendIntoCutout,
+        physW = displayWidth,
+        physH = displayHeight,
+        topInset = displayTopInset,
+    )
     var state: State = State.Off
         private set
     /** The page that has set what is called here. */
@@ -108,7 +124,7 @@ class Session private constructor(private val context: Context) : Link.Listener 
 
     /** Whether there is a view that shows the screen. Windows starts with the first one. */
     fun seen(yes: Boolean) {
-        if (yes) link?.size(WIDTH, HEIGHT) else link?.size(0, 0)
+        if (yes) link?.size(sessionWidth, sessionHeight) else link?.size(0, 0)
         camera.seen(yes)
         wifi.seen(yes)
         visible = yes
@@ -345,16 +361,19 @@ class Session private constructor(private val context: Context) : Link.Listener 
 
     private fun startKernel() {
         val mine = round
+        val (w, h) = targetResolution()
+        sessionWidth = w
+        sessionHeight = h
         become(State.Starting)
         val socket = "w10m.${android.os.Process.myPid()}.${System.nanoTime()}"
         val p = try {
-            windows.startKernel(socket, WIDTH, HEIGHT, targetRefreshRate())
+            windows.startKernel(socket, w, h, targetRefreshRate())
         } catch (e: java.io.IOException) {
             return fail("$e")
         }
         process = p
         val sound = Sound(context) { h -> visible.also { if (it) onSoundHint(h) } }.also { this.sound = it }
-        link = Link(socket, WIDTH, HEIGHT, this, sound).also { l ->
+        link = Link(socket, w, h, this, sound).also { l ->
             device = Device(context, main, l::tell).apply { seen(visible); start() }
             camera.begin(l::tell)
             wifi.begin(l::tell)
@@ -453,6 +472,9 @@ class Session private constructor(private val context: Context) : Link.Listener 
     }
 
     fun stop() = stop(false)
+
+    /** Stops Windows (if running) and starts it again so new display or resolution settings apply. */
+    fun restart() = whenOff(::start)
 
     /** Stops Windows (if running), clears the AOT cache, and restarts to recompile all 32-bit files from scratch. */
     fun rebuildAot() {
@@ -562,6 +584,27 @@ class Session private constructor(private val context: Context) : Link.Listener 
         /** The phone's screen, whatever the device's is: the system has its pictures and layouts for this one only. */
         const val WIDTH = 1440
         const val HEIGHT = 2560
+
+        /** Upper bound matching `kScreenMost` in `kernel/src/win32k/host.hpp`. */
+        private const val MAX_DIMENSION = 3840
+        private const val MIN_DIMENSION = 640
+
+        /** Resolves the virtual display size, keeping 1440x2560 as default and aligning native sizes to 4 px. */
+        fun resolveResolution(
+            native: Boolean,
+            extendCutout: Boolean,
+            physW: Int,
+            physH: Int,
+            topInset: Int,
+        ): Pair<Int, Int> {
+            if (!native || physW <= 0 || physH <= 0) return WIDTH to HEIGHT
+            val portraitW = minOf(physW, physH)
+            val fullH = maxOf(physW, physH)
+            val usableH = if (extendCutout) fullH else (fullH - topInset.coerceAtLeast(0))
+            val w = (portraitW and 3.inv()).coerceIn(MIN_DIMENSION, MAX_DIMENSION)
+            val h = (usableH and 3.inv()).coerceIn(MIN_DIMENSION, MAX_DIMENSION)
+            return w to h
+        }
 
         /** As long as Windows may take to end, in milliseconds; 21 s were measured. */
         private const val CLOSING = 40_000L

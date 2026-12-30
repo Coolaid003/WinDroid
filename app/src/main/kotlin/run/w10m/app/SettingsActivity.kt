@@ -68,6 +68,7 @@ class SettingsActivity : Activity() {
     private lateinit var power: Button
     private lateinit var graphics: View
     private lateinit var refreshValue: TextView
+    private lateinit var resolutionValue: TextView
     private lateinit var aotSummary: TextView
     private lateinit var aotButton: Button
 
@@ -112,6 +113,10 @@ class SettingsActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         session = Session.get(this)
+        windowManager.maximumWindowMetrics.bounds.let { b ->
+            session.displayWidth = minOf(b.width(), b.height())
+            session.displayHeight = maxOf(b.width(), b.height())
+        }
         updater = AppUpdater.get(this)
         updater.onAppStart()
         look = Look(this)
@@ -128,6 +133,8 @@ class SettingsActivity : Activity() {
             addView(foot, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             setOnApplyWindowInsetsListener { _, insets ->
                 val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                session.displayTopInset = insets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()).top
+                if (::resolutionValue.isInitialized) updateResolutionLabel()
                 frame.setPadding(bars.left, bars.top, bars.right, 0)
                 foot.setPadding(bars.left + epx(12), 0, bars.right + epx(12), bars.bottom)
                 insets
@@ -290,6 +297,7 @@ class SettingsActivity : Activity() {
         systemState = look.text()
         power = look.button()
         refreshValue = look.text(13f, look.soft)
+        resolutionValue = look.text(13f, look.soft)
         aotSummary = look.text(13f, look.soft)
         aotButton = look.button(R.string.aot_precompile) { askRebuildAot() }
         return page(Page.SYSTEM, systemBusy) {
@@ -306,6 +314,22 @@ class SettingsActivity : Activity() {
                 toggle(R.string.show_fps, R.string.show_fps_about, session.windows.showFps) { session.windows.showFps = it }
             }
             addView(graphics)
+            heading(R.string.settings_display)
+            addView(resolutionValue, look.full(8))
+            toggle(R.string.native_resolution, R.string.native_resolution_about, session.windows.nativeResolution) { on ->
+                if (session.windows.nativeResolution != on) {
+                    session.windows.nativeResolution = on
+                    updateResolutionLabel()
+                    askRestartForDisplay()
+                }
+            }
+            toggle(R.string.extend_cutout, R.string.extend_cutout_about, session.windows.extendIntoCutout) { on ->
+                if (session.windows.extendIntoCutout != on) {
+                    session.windows.extendIntoCutout = on
+                    updateResolutionLabel()
+                    if (session.windows.nativeResolution) askRestartForDisplay()
+                }
+            }
             heading(R.string.settings_performance)
             toggle(R.string.aot_auto_compile, R.string.aot_auto_compile_about, session.windows.autoCompileAot) { session.windows.autoCompileAot = it }
             addView(look.text().apply { setText(R.string.aot_precompile) }, look.full(16))
@@ -401,6 +425,29 @@ class SettingsActivity : Activity() {
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
+    }
+
+    private fun updateResolutionLabel() {
+        val (w, h) = session.targetResolution()
+        resolutionValue.text = if (session.windows.nativeResolution) {
+            getString(R.string.display_resolution_native, w, h)
+        } else {
+            getString(R.string.display_resolution_default, w, h)
+        }
+    }
+
+    private fun askRestartForDisplay() {
+        if (!session.on) return
+        Ask(
+            this,
+            getString(R.string.display_restart_title),
+            getString(R.string.display_restart_message),
+            R.string.display_restart_now,
+            R.string.display_restart_later,
+        ) {
+            session.restart()
+            openWindows()
+        }.show()
     }
 
     private fun updateAotSummary() {
@@ -524,6 +571,7 @@ class SettingsActivity : Activity() {
         }
         graphics.showIf(w.gpuDriver())
         updateRefreshLabel()
+        updateResolutionLabel()
         updateAotSummary()
         showImage(s)
     }
