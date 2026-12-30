@@ -11,7 +11,9 @@ import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.ViewConfiguration
 import java.nio.ByteBuffer
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /** Shows the kernel's screen and gives it the touches. */
@@ -19,6 +21,22 @@ class Screen(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
     /** Whether the view is there to be drawn on. */
     var onSeen: (Boolean) -> Unit = {}
     var onTouch: (ms: Long, fingers: List<String>) -> Unit = { _, _ -> }
+
+    var onEdge: (right: Boolean) -> Unit = {}
+    val edgeDistance get() = minOf(60f * resources.displayMetrics.density, width * 0.22f)
+    var edges = false
+        set(enabled) {
+            if (field == enabled) return
+            field = enabled
+            cancelTouches()
+        }
+
+    private var side: Boolean? = null
+    private var tracking = false
+    private val contacts = mutableMapOf<Int, Pair<Int, Int>>()
+    private val slop = ViewConfiguration.get(context).scaledTouchSlop
+    private var pending: MotionEvent? = null
+    private val press = Runnable { sendPending(false) }
 
     private val thread = HandlerThread("screen").apply { start() }
     private val handler = Handler(thread.looper)
@@ -53,6 +71,24 @@ class Screen(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
         setMeasuredDimension((Session.WIDTH * scale).roundToInt(), (Session.HEIGHT * scale).roundToInt())
     }
 
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        cancelTouches()
+    }
+
+    /** A focus or surface change does not always deliver ACTION_CANCEL. End the old gesture exactly once. */
+    fun cancelTouches() {
+        side = null
+        tracking = false
+        removeCallbacks(press)
+        pending?.recycle()
+        pending = null
+        if (contacts.isEmpty()) return
+        val cancelled = contacts.map { (id, point) -> "$id c ${point.first} ${point.second}" }
+        contacts.clear()
+        onTouch(android.os.SystemClock.uptimeMillis(), cancelled)
+    }
+
     private fun draw() {
         val part = synchronized(changed) { Rect(changed).also { changed.setEmpty() } }
         val f = frame ?: return
@@ -74,6 +110,7 @@ class Screen(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
     }
 
     override fun surfaceDestroyed(h: SurfaceHolder) {
+        cancelTouches()
         synchronized(holder) {
             if (window != 0L) Native.close(window)
             window = 0L
@@ -81,27 +118,101 @@ class Screen(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
         onSeen(false)
     }
 
-    /** Every finger that is down is named each time, with what has become of it; Windows takes ten. */
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        val f = frame ?: return true
+        if (frame == null) return true
+        if (e.actionMasked == MotionEvent.ACTION_CANCEL) {
+            cancelTouches()
+            return true
+        }
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+            cancelTouches()
+            if (!edges) {
+                sendTouch(e)
+                return true
+            }
+            // Defer just the edge down. A tap, hold or second finger uses the real point.
+            val band = minOf(24f * resources.displayMetrics.density, height * 0.045f)
+            val rim = e.y < band || e.y >= height - band
+            val margin = minOf(24f * resources.displayMetrics.density, width * 0.075f)
+            if (!rim && (e.x < margin || e.x >= width - margin)) side = e.x >= width / 2f
+            if (rim || side != null) {
+                pending = MotionEvent.obtain(e)
+                postDelayed(press, ViewConfiguration.getTapTimeout().toLong())
+                return true
+            }
+        }
+        pending?.let { down ->
+            val dx = abs(e.x - down.x)
+            val inward = if (down.y < height / 2f) e.y - down.y else down.y - e.y
+            if (e.actionMasked == MotionEvent.ACTION_MOVE && maxOf(dx, abs(inward)) <= slop) return true
+            val right = side
+            if (right != null) {
+                // In immersive mode Android may pass the entire swipe through to the surface.
+                val travel = if (right) down.x - e.x else e.x - down.x
+                if ((e.actionMasked == MotionEvent.ACTION_MOVE || e.actionMasked == MotionEvent.ACTION_UP) &&
+                    travel > abs(inward) && travel > slop) {
+                    tracking = true
+                    removeCallbacks(press)
+                }
+                if (tracking) {
+                    if (e.actionMasked == MotionEvent.ACTION_MOVE) return true
+                    val commit = e.actionMasked == MotionEvent.ACTION_UP && travel > abs(inward) &&
+                        travel >= edgeDistance
+                    cancelTouches()
+                    if (commit) onEdge(right)
+                    return true
+                }
+            }
+            val swipe = right == null && inward > maxOf(slop.toFloat(), dx) &&
+                (e.actionMasked == MotionEvent.ACTION_MOVE || e.actionMasked == MotionEvent.ACTION_UP)
+            sendPending(swipe)
+            // Under load Android can batch away every MOVE. The guest needs at least one
+            // contact update before lift to see a swipe rather than a tap at the rim.
+            if (swipe && e.actionMasked == MotionEvent.ACTION_UP) {
+                val move = MotionEvent.obtain(e)
+                move.action = MotionEvent.ACTION_MOVE
+                sendTouch(move)
+                move.recycle()
+            }
+        }
+        if (e.actionMasked == MotionEvent.ACTION_DOWN || contacts.isNotEmpty()) sendTouch(e)
+        return true
+    }
+
+    private fun sendPending(edge: Boolean) {
+        val down = pending ?: return
+        pending = null
+        side = null
+        removeCallbacks(press)
+        if (edge) down.setLocation(down.x, if (down.y < height / 2f) 0f else height.toFloat())
+        sendTouch(down)
+        down.recycle()
+    }
+
+    /** Windows needs all active fingers in each message. Track the first ten until lift or cancel. */
+    private fun sendTouch(e: MotionEvent) {
+        val f = frame ?: return
         val changed = when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> 'd'
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> 'u'
             MotionEvent.ACTION_MOVE -> 'm'
-            MotionEvent.ACTION_CANCEL -> 'c'
-            else -> return true
+            else -> return
         }
-        onTouch(e.eventTime, (0 until minOf(e.pointerCount, 10)).map { i ->
-            val state = if (changed == 'c' || i == e.actionIndex) changed else 'm'
+        val fingers = (0 until e.pointerCount).mapNotNull { i ->
+            val state = if (i == e.actionIndex) changed else 'm'
+            val id = e.getPointerId(i)
+            if (state == 'd' && contacts.size >= 10 || state != 'd' && id !in contacts) return@mapNotNull null
             val x = (e.getX(i) * f.width / width).toInt().coerceIn(0, f.width - 1)
             val y = (e.getY(i) * f.height / height).toInt().coerceIn(0, f.height - 1)
-            "${e.getPointerId(i)} $state $x $y"
-        })
-        return true
+            if (state == 'u') contacts.remove(id) else contacts[id] = x to y
+            "$id $state $x $y"
+        }
+        if (fingers.isNotEmpty()) onTouch(e.eventTime, fingers)
     }
 
     fun release() {
+        cancelTouches()
         thread.quitSafely()
     }
 }

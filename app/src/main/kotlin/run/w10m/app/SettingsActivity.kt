@@ -306,6 +306,9 @@ class SettingsActivity : Activity() {
                 toggle(R.string.show_fps, R.string.show_fps_about, session.windows.showFps) { session.windows.showFps = it }
             }
             addView(graphics)
+            heading(R.string.settings_screen)
+            toggle(R.string.protect_edges, R.string.protect_edges_about, session.windows.protectEdges) { session.windows.protectEdges = it }
+            toggle(R.string.edge_gestures, R.string.edge_gestures_about, session.windows.edgeGestures) { session.windows.edgeGestures = it }
             heading(R.string.settings_performance)
             toggle(R.string.aot_auto_compile, R.string.aot_auto_compile_about, session.windows.autoCompileAot) { session.windows.autoCompileAot = it }
             addView(look.text().apply { setText(R.string.aot_precompile) }, look.full(16))

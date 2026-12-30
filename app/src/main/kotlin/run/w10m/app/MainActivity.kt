@@ -29,6 +29,8 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
+import android.window.BackEvent
+import android.window.OnBackAnimationCallback
 import android.window.OnBackInvokedDispatcher
 
 /** The screen of Windows; before it is there, how far it is; and the Menu button over both. */
@@ -36,6 +38,7 @@ class MainActivity : Activity() {
     private lateinit var session: Session
     private lateinit var updater: AppUpdater
     private lateinit var screen: Screen
+    private lateinit var viewport: Viewport
     private lateinit var root: FrameLayout
     private lateinit var panel: Panel
 
@@ -56,10 +59,13 @@ class MainActivity : Activity() {
         updater.onAppStart()
 
         screen = Screen(this)
+        screen.onEdge = ::navigate
+        viewport = Viewport(screen)
         root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
-            addView(screen, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
+            addView(viewport, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             setOnApplyWindowInsetsListener { _, insets ->
+                viewport.fit(insets, session.windows.protectEdges)
                 bars = insets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()).top
                 placeMenu()
                 insets
@@ -98,7 +104,8 @@ class MainActivity : Activity() {
         show(session.state)
 
         // For apps that target 36 Android 16 calls nothing else.
-        if (Build.VERSION.SDK_INT >= 33) onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, ::back)
+        if (Build.VERSION.SDK_INT >= 34) registerEdges()
+        else if (Build.VERSION.SDK_INT >= 33) onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, ::back)
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
@@ -125,6 +132,7 @@ class MainActivity : Activity() {
         }
         for (p in listOf(panel, black)) root.addView(p.apply { visibility = View.GONE }, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         root.addView(guide, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        fpsBadge.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> placeMenu() }
         root.addView(fpsBadge, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.START))
         root.addView(menu, FrameLayout.LayoutParams(look.epx(48), look.epx(48), Gravity.TOP or Gravity.END))
         root.requestApplyInsets()
@@ -143,11 +151,16 @@ class MainActivity : Activity() {
         val windows = session.state == Session.State.Running
         val on = if (session.state == Session.State.Starting) dark else look
         val free = (root.height - screen.height) / 2
-        val beside = free >= look.epx(40)
-        // Below the camera, if that is in the corner's height and there is room.
-        val menuY = (if (!windows) bars else if (beside) maxOf((free - look.epx(48)) / 2, minOf(bars, free - look.epx(48))) else 0).toFloat()
-        menu.translationY = menuY
-        fpsBadge.translationY = menuY
+        val above = if (screen.isLaidOut) screen.top else free
+        val size = look.epx(48)
+        val strip = viewport.buttons(size, if (fpsBadge.visibility == View.VISIBLE) fpsBadge.width else 0,
+            if (windows) above else 0, if (windows) 0 else bars)
+        val beside = strip.bottom <= above
+        val rtl = root.layoutDirection == View.LAYOUT_DIRECTION_RTL
+        menu.translationX = (if (rtl) strip.left else strip.right - root.width).toFloat()
+        fpsBadge.translationX = (if (rtl) strip.right - root.width else strip.left).toFloat()
+        menu.translationY = strip.top.toFloat()
+        fpsBadge.translationY = strip.top.toFloat()
         // It is white on black there, whatever Windows' colours are: what is beside Windows' screen is black.
         menu.imageTintList = ColorStateList.valueOf(if (!windows) on.fore else if (beside) 0xBFFFFFFF.toInt() else Color.WHITE)
         menu.background = look.pressed(ColorDrawable(if (windows && !beside) 0x66000000 else 0), if (windows) 0x33FFFFFF else on.part(0.2f))
@@ -168,6 +181,8 @@ class MainActivity : Activity() {
         applyDisplayRefreshRate()
         updateFpsHud()
         guide.look()
+        root.requestApplyInsets()
+        updateEdges()
         askForCamera()
         askForNames()
         updater.onActivityResumed(this)
@@ -329,6 +344,7 @@ class MainActivity : Activity() {
     private fun show(s: Session.State) {
         val windows = s == Session.State.Running
         if (look.old()) pages()
+        updateEdges()
         guide.show(s == Session.State.Limited)
         for (p in listOf(panel, black)) {
             p.animate().cancel()
@@ -406,12 +422,36 @@ class MainActivity : Activity() {
         return true
     }
 
-    /** Android's Back is Windows' Back button too. */
-    private fun back() {
+    private fun updateEdges() {
+        viewport.edges = session.state == Session.State.Running && session.windows.edgeGestures
+    }
+
+    private fun back() = navigate(false)
+
+    // If Android owns a swipe, only a completed Back has an effect. A hardware Back stays Back.
+    @android.annotation.TargetApi(34)
+    private fun registerEdges() {
+        onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, object : OnBackAnimationCallback {
+            private var right = false
+            override fun onBackStarted(event: BackEvent) {
+                right = event.swipeEdge == BackEvent.EDGE_RIGHT
+            }
+            override fun onBackCancelled() {
+                right = false
+            }
+            override fun onBackInvoked() {
+                navigate(right)
+                right = false
+            }
+        })
+    }
+
+    private fun navigate(right: Boolean) {
         val link = session.link
         if (link != null && session.state == Session.State.Running) {
-            link.key(0xA6, true) // VK_BROWSER_BACK
-            link.key(0xA6, false)
+            val key = if (right && screen.edges) 0x5B else 0xA6 // VK_LWIN / VK_BROWSER_BACK
+            link.key(key, true)
+            link.key(key, false)
         } else {
             moveTaskToBack(true)
         }
