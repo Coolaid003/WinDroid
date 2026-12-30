@@ -1653,6 +1653,11 @@ static void wifi_services(RegNode& machine, RegNode& control_set) {
     set_list(ours, u"DependOnService", {u"WlanSvc"});
     set_list(ours, u"RequiredPrivileges", {u"SeChangeNotifyPrivilege", u"SeImpersonatePrivilege"});
     set_sz(ensure(ours, u"Parameters", false), u"ServiceDll", u"%SystemRoot%\\System32\\pntwifi.dll", reg::REG_EXPAND_SZ);
+    // SERVICE_FAILURE_ACTIONS: when Android has ended their process, this one is started after 1 second, then 5, then every 30, and
+    // WlanSvc with it, which it depends on. Without this Wi-Fi was still gone after four minutes (docs/research/10-wifi.md, 10).
+    constexpr u32 kDay = 86400, kRestart = 1;
+    const u32 again[] = {kDay, 0, 0, 3, 20, kRestart, 1000, kRestart, 5000, kRestart, 30000};
+    reg_set_value(ours, u"FailureActions", reg::REG_BINARY, reinterpret_cast<const u8*>(again), sizeof again);
 }
 
 // The hives, and what is different here from the phone that they are of. All without the journal.

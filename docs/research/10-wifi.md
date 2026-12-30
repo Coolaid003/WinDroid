@@ -10,7 +10,7 @@ State (2026-12-29):
 | 2 | Android's judgement decides whether "the Internet can be reached" (section 7) | Merged: kernel, app, the two settings of the image |
 | 3 | A Wi-Fi adapter: Windows' own Wi-Fi page, tile and status bar icon show Android's current Wi-Fi | Merged together with step 4. The image still has WlanSvc disabled; the app brings `pntwifi.dll` and the kernel switches the services on (section 2) |
 | 4 | Choosing another network, on/off, disconnecting, forgetting in Windows' page: opens Android's Wi-Fi panel (section 9) | Merged: kernel, app, `pntwifi.dll`. The image's part, `profiles/wifi.toml`, is not needed for it, and nothing refers to it yet |
-| 5 | Service processes are restarted quickly after ending unexpectedly (section 10) | Built and tried, not merged into the image yet |
+| 5 | Service processes are restarted quickly after ending unexpectedly (section 10) | Merged for WlanSvc and `pntwifi` only (kernel). The other services: built and tried, not merged into the image yet |
 
 Marks: [measured] was run in the VM; [static] comes from disassembly or symbols; [inferred] has no direct evidence.
 **Scope**: an Android 16 virtual machine without real Wi-Fi; the network is given by the lines written during a test (section 3).
@@ -344,6 +344,12 @@ round per process]
 | CDPUserSvc, PimIndexMaintenanceSvc, UnistoreSvc, UserDataSvc, WpnUserService | 10, 10, 10, not again | 1.3–1.6 | 5.0–5.1 | 30.3 | 22.3–30.7 |
 
 Where it is less than 30 seconds, another program or service needed it earlier, and Windows started it on demand.
+
+**What is merged** is one line of this table: the kernel gives `pntwifi`, which is ours, 1, 5, and 30 seconds, and leaves WlanSvc's
+own settings alone. That is enough, because `pntwifi` depends on WlanSvc, and starting it starts WlanSvc too. In the app, with the
+process ended once each time: without these settings the Wi-Fi icon was still gone after 4 minutes 25 seconds; with them the
+process was there again within 2 seconds and the icon within 10. Without WlanSvc Edge loaded a new page all the same, since
+Wi-Fi is not in the way of the connection (section 9). [measured, Android 16 VM, one time each]
 
 ## 11. Not done yet
 

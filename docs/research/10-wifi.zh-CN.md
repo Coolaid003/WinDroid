@@ -10,7 +10,7 @@
 | 2 | “能上网”以 Android 的判断为准（第 7 节） | 已合入：内核、App、镜像的两个设置 |
 | 3 | Wi-Fi 网卡：Windows 自己的 Wi-Fi 页面、磁贴、状态栏图标显示 Android 当前的 Wi-Fi | 和第 4 步一起合入。镜像里 WlanSvc 仍然禁用；App 带来 `pntwifi.dll`，内核打开这两个服务（第 2 节） |
 | 4 | 在 Windows 的页面里选另一个网络、开关、断开、忘记：打开 Android 的 Wi-Fi 面板（第 9 节） | 已合入：内核、App、`pntwifi.dll`。镜像的部分 `profiles/wifi.toml` 不是必需的，还没有被引用 |
-| 5 | 服务的进程意外结束以后很快重新启动（第 10 节） | 做好并试过，还没有合入镜像 |
+| 5 | 服务的进程意外结束以后很快重新启动（第 10 节） | 只合入了 WlanSvc 和 `pntwifi` 的（内核）；其他服务做好并试过，还没有合入镜像 |
 
 标记：【实测】在 VM 里运行过；【静态】由反汇编或符号得出；【推断】没有直接证据。
 **范围**：Android 16 虚拟机，没有真的 Wi-Fi；网络由测试时写入的行（第 3 节）给出。**App 的两个类（`Internet.kt`、`Wifi.kt`）装在一个测试包里，在 Android 12 的 VM 上运行过。真的 Wi-Fi 和真手机都还没有试过。**
@@ -256,6 +256,10 @@ Android 随时可能结束我们的进程，所以“Windows 过多久重新启�
 | CDPUserSvc、PimIndexMaintenanceSvc、UnistoreSvc、UserDataSvc、WpnUserService | 10、10、10、不再 | 1.3–1.6 | 5.0–5.1 | 30.3 | 22.3–30.7 |
 
 比 30 秒短的，是别的程序或服务先要用它，Windows 就按需启动了。
+
+**已经合入的**只是表中的一行：内核给我们自己的 `pntwifi` 设置 1、5、30 秒，WlanSvc 自己的设置不动。这样就够了，因为 `pntwifi` 依赖 WlanSvc，启动它就会先启动 WlanSvc。
+在 App 里各结束一次进程：没有这个设置时，4 分 25 秒以后 Wi-Fi 图标还没有回来；有这个设置时，进程 2 秒内、图标 10 秒内回来。WlanSvc 不在时 Edge 照样能打开新的网页，
+因为 Wi-Fi 不挡在连接的路上（第 9 节）。【实测，Android 16 VM，各一次】
 
 ## 11. 还没有做的
 
