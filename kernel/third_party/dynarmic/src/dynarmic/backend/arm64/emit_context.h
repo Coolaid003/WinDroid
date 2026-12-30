@@ -48,7 +48,10 @@ struct EmitContext {
 
     FP::FPCR FPCR(bool fpcr_controlled = true) const {
         const FP::FPCR fpcr = conf.descriptor_to_fpcr(block.Location());
-        return fpcr_controlled ? fpcr : fpcr.ASIMDStandardValue();
+        if (fpcr_controlled || conf.HasOptimization(OptimizationFlag::Unsafe_IgnoreStandardFPCRValue)) {
+            return fpcr;
+        }
+        return fpcr.ASIMDStandardValue();
     }
 };
 

@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.system.Os
 import android.text.TextUtils
 import android.text.format.DateUtils
 import android.text.format.Formatter
@@ -312,7 +313,48 @@ class SettingsActivity : Activity() {
             addView(aotSummary, look.full(4))
             addView(aotButton, look.own(10))
             toggle(R.string.verbose_log, R.string.verbose_log_about, session.windows.verboseLog) { session.windows.verboseLog = it }
+            heading(R.string.settings_arch)
+            addArchitectureInfo(this)
         }
+    }
+
+    private fun addArchitectureInfo(parent: LinearLayout) {
+        val uname = runCatching { Os.uname() }.getOrNull()
+        val machine = uname?.machine ?: System.getProperty("os.arch").orEmpty().ifBlank { "unknown" }
+        val kernel = uname?.release?.substringBefore('-') ?: System.getProperty("os.version").orEmpty()
+        val soc = if (Build.VERSION.SDK_INT >= 31 && Build.SOC_MODEL.isNotBlank() && Build.SOC_MODEL != Build.UNKNOWN) {
+            Build.SOC_MODEL
+        } else {
+            Build.HARDWARE
+        }
+        val cores = Runtime.getRuntime().availableProcessors()
+        val abi64 = Build.SUPPORTED_64_BIT_ABIS.joinToString(", ")
+        val abi32 = Build.SUPPORTED_32_BIT_ABIS.joinToString(", ")
+
+        val cpuSummary = "$soc · $machine · ${cores} cores"
+        val osSummary = if (kernel.isNotBlank()) {
+            "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · Linux $kernel"
+        } else {
+            "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
+        }
+        val abi64Summary = abi64.ifBlank { getString(R.string.arch_none) }
+        val abi32Summary = abi32.ifBlank { getString(R.string.arch_none_64_only) }
+
+        for ((label, value) in listOf(
+            R.string.arch_cpu_label to cpuSummary,
+            R.string.arch_os_label to osSummary,
+            R.string.arch_abi64_label to abi64Summary,
+            R.string.arch_abi32_label to abi32Summary,
+            R.string.arch_wow32_label to getString(R.string.arch_wow32_value),
+        )) {
+            parent.addView(look.text(13f, look.soft).apply { text = line(label, value) }, look.full(6))
+        }
+        val note = if (abi32.isBlank()) {
+            getString(R.string.arch_wow32_note_64only)
+        } else {
+            getString(R.string.arch_wow32_note_dual, abi32)
+        }
+        parent.addView(look.text(13f, look.soft).apply { text = note }, look.full(10))
     }
 
     private fun filesPage(): View {
