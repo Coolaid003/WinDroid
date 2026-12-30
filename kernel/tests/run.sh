@@ -302,6 +302,11 @@ one() {
         wifi) local in="$DIR/$WINROOT/t/wifi.in"
               on_device ": > $in"
               VARS="POCKETNT_WIFI=1 POCKETNT_SCREEN_SIZE=1440x2560 POCKETNT_INPUT=$in" run 30 --system 'C:\t\wifi.exe' ;;
+        # Under the name of the settings, for they must be in front.
+        join) local t="$DIR/$WINROOT/t"
+              on_device ": > $t/wifi.in; cp $t/join.exe $t/SystemSettings.Phone.exe"
+              VARS="POCKETNT_WIFI=1 POCKETNT_SCREEN_SIZE=1440x2560 POCKETNT_INPUT=$t/wifi.in" run 60 --system 'C:\t\SystemSettings.Phone.exe'
+              on_device "rm -f $t/SystemSettings.Phone.exe; echo \"the app was asked for the list \$(grep -c \"Android's panel\" $DIR/k.log) times, and \$(grep -c 'three within a minute' $DIR/k.log) times it was not\"" ;;
         phone) local in="$DIR/$WINROOT/t/phone.in"
                on_device ": > $in"
                VARS="POCKETNT_SCREEN_SIZE=1440x2560 POCKETNT_INPUT=$in POCKETNT_ZONE_LATE=300" run 60 --system --boot 'C:\t\phone.exe'

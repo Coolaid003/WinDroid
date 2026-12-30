@@ -31,6 +31,7 @@ copy_file "work/build/driver/arm/pntd3d.dll"         "$OUT/Windows/SysArm32/pntd
 copy_file "work/build/kernel-snd/pntspeaker.dll"     "$OUT/Windows/System32/pntspeaker.dll"
 copy_file "work/build/driver/camera/pntcamera.dll"   "$OUT/Windows/System32/pntcamera.dll"
 copy_file "work/build/driver/camera/arm/pntcamera.dll" "$OUT/Windows/SysArm32/pntcamera.dll"
+copy_file "work/build/driver/wifi-join/pntwifi.dll"  "$OUT/Windows/System32/pntwifi.dll"
 
 # Project-built ARM32 forwarder DLLs
 if [[ -d "work/build/driver/forwarders" ]]; then

@@ -139,9 +139,10 @@ std::vector<Interface> host_interfaces() {
 // default network and no other. It is behind the one if it is Wi-Fi, and else, mobile data too, behind the other: Wcmsvc
 // takes a connection over mobile data only from WwanSvc, which wants a modem. The adapter without it is disconnected.
 // Without Windows' services for Wi-Fi (has_wifi_adapter) there is the one with the cable alone, and everything behind it.
+// Everything is behind it, too, while WlanSvc has not joined Android's network (wifi_apart).
 constexpr u32 kNoHostIndex = 0x7F00;  // the index of an adapter that nothing of Android's is behind
 
-void phone_adapters(std::vector<Interface>& all, const std::string& kind, const std::string& name, bool wifi) {
+void phone_adapters(std::vector<Interface>& all, const std::string& kind, const std::string& name, bool wifi, bool apart) {
     Interface wlan, cable;
     auto make = [](Interface& i, u32 type, const char* tag) {
         i.type = type, i.fixed = type, i.v4 = i.v6 = true;
@@ -168,15 +169,14 @@ void phone_adapters(std::vector<Interface>& all, const std::string& kind, const 
             if (i.name == "wlan0" && wlan.name.empty()) wlan.index = i.index;
             continue;
         }
-        const bool on_wifi = wifi && wifi_is_joined() && (kind.empty() ? i.type == 71 : kind == "wifi");
-        Interface& a = on_wifi ? wlan : cable;
+        Interface& a = wifi && !apart && (kind.empty() ? i.type == 71 : kind == "wifi") ? wlan : cable;
         if (!a.up || i.name == name) a.name = i.name, a.index = i.index, a.mtu = i.mtu;
         a.up |= i.up;
         if (i.gateway) a.gateway = true, a.gateway4 = i.gateway4;
         a.addresses.insert(a.addresses.end(), i.addresses.begin(), i.addresses.end());
     }
     if (wlan.name.empty() && wlan.index >= kNoHostIndex)
-        if (const u32 n = if_nametoindex("wlan0")) wlan.index = n;  // it is down
+        if (const u32 n = if_nametoindex("wlan0"); n && n != cable.index) wlan.index = n;  // it is down
     if (wifi) now.push_back(std::move(wlan));
     now.push_back(std::move(cable));
     all = std::move(now);
@@ -192,21 +192,18 @@ std::vector<Interface> interfaces(bool every) {
         win32k::UserGuard g;
         std::sscanf(phone().network_line, "%15s %*d %d %63s", kind, &validated, name);
     }
-    const bool blocked = windows_mobile() && !network_allowed_by_os();
-    const bool associating = windows_mobile() && wifi_is_associating();
-    const bool none = blocked || associating || std::strcmp(kind, "none") == 0;
-    if (blocked || associating) {
-        std::strcpy(kind, "none");
-        validated = 0;
-    }
+    const bool none = std::strcmp(kind, "none") == 0;
     if (!none) find_gateway(all);
-    if (windows_mobile()) phone_adapters(all, kind, std::strcmp(name, "-") == 0 ? "" : name, every || has_wifi_adapter());
+    if (windows_mobile()) phone_adapters(all, kind, std::strcmp(name, "-") == 0 ? "" : name, every || has_wifi_adapter(), !every && wifi_apart());
     // Without a network an interface can still be up and have addresses (the operator's, for calls), but nothing that
     // Windows sends goes out there: as if the cable were out.
     else if (none)
         for (Interface& i : all)
             if (i.type != 24) i.up = false, i.addresses.clear();
-    for (Interface& i : all) i.internet = validated != 0;
+    for (Interface& i : all) {
+        i.internet = validated != 0;
+        if (i.fixed == 71 && !every && wifi_down()) i.up = i.gateway = false, i.gateway4 = 0, i.addresses.clear();
+    }
     return all;
 }
 

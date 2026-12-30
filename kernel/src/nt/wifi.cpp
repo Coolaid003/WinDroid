@@ -22,7 +22,7 @@
 #include <vector>
 
 #include "../boot.hpp"
-#include "../fs.hpp"
+#include "../deaths.hpp"
 #include "../log.hpp"
 #include "../ke.hpp"
 #include "../phone.hpp"
@@ -52,16 +52,15 @@ struct Network {
 };
 
 constexpr u32 kMost = 48;
-enum JoinState : u32 { kJoinIdle = 0, kJoinAssociating = 1, kJoinConnected = 2 };
 struct Air {  // of the session; the user lock guards it
     std::atomic<u32> news{0};
+    std::atomic<u32> back{0};     // how often the user has come back from Android's networks
+    u64 shown[3] = {};            // when they were last asked for, the newest first; 0 again when Android's network is another
     std::atomic<u32> adapter{0};  // 1 Windows gets it, 2 it does not; 0 not known yet
-    std::atomic<bool> user_wifi_on{true};
-    std::atomic<u32> join_state{kJoinIdle};  // 0 idle (Ethernet fallback), 1 associating (draining msgs), 2 connected (Wi-Fi active)
-    std::atomic<u32> join_epoch{0};
-    std::atomic<u32> watcher_bump{0};
-    std::atomic<u32> panel_back{0};
-    u64 panel_opened[3] = {};
+    std::atomic<u64> down{0};     // so long the interface is down at the most, whatever Android's is; 0 it is not
+    std::atomic<u32> open{0};     // the process that has the adapter open, which is WlanSvc's; 0 there is none
+    std::atomic<bool> joined{false};  // it has joined a network
+    std::atomic<u64> left{0};     // when WlanSvc left one, or Android's network was another after that; 0 it is of no account
     bool told = false;  // by a line of the app's
     bool on = true;
     u32 count = 0;
@@ -70,33 +69,28 @@ struct Air {  // of the session; the user lock guards it
 Air& air() { return win32k::shared_state<Air>(win32k::SLOT_WIFI); }
 u32 news() { return air().news + phone().network; }
 
-bool ask_wifi_panel() {
-    const u64 now = win32k::now_ms();
-    {
-        win32k::UserGuard g;
-        Air& a = air();
-        // Rate limit: at most 3 panel opens within 60 seconds (docs/research/10-wifi.md, section 9).
-        if (a.panel_opened[0] && now - a.panel_opened[0] < 60'000) return false;
-        a.panel_opened[0] = a.panel_opened[1];
-        a.panel_opened[1] = a.panel_opened[2];
-        a.panel_opened[2] = now;
-    }
-    PN_INFO("[wifi] asking Android to open Wi-Fi panel");
-    return win32k::tell_display("W panel");
-}
+// The user is no longer in Android's panel, or it was not opened.
+void came_back() { ++air().back, ++air().news; }
 
-void reset_panel_budget() {
-    win32k::UserGuard g;
-    for (u64& t : air().panel_opened) t = 0;
-}
-
-void notify_network_change() {
+// A program is online when the phone is, whatever WlanSvc makes of it. Wcmsvc tells apps of a connection over Wi-Fi only if
+// WlanSvc has joined a network, so before that, and when it has left one and does not join the next one soon, Android's
+// network is behind the adapter with the cable, as it is without a Wi-Fi adapter (wifi_apart).
+//
+// Windows' network manager, and with it the page of networks, looks again only when an interface goes down or up. So this
+// one does both when WlanSvc joins, as an adapter's does, for the moment that WlanSvc takes; and not for long if WlanSvc
+// hangs then or is ended (wifi_host_init).
+constexpr u64 kApart = 3000;       // ms
+constexpr u64 kDownAtMost = 3000;  // ms
+void interface_down(bool yes) {
+    if (!air().down.exchange(yes ? win32k::now_ms() + kDownAtMost : 0) == !yes) return;
+    PN_INFO("[wifi] the interface is %s", yes ? "down, as Windows joins" : "up again");
     ++phone().network;
     phone().changed.notify_all();
 }
 
 struct Around {
     bool on = true;
+    bool nameless = false;  // the app has not said which network Android uses, or not yet
     std::vector<Network> all;
     const Network* here() const {
         for (auto& n : all) if (n.here) return &n;
@@ -116,12 +110,13 @@ Around around() {
     }
     // Android may use a network without the app being allowed to know which: it gets a name that says nothing.
     if (!r.here())
-        for (const Interface& i : interfaces())
+        for (const Interface& i : interfaces(true))
             if (i.type == 71 && i.up) {
                 Network n;
                 n.here = r.on = true, n.length = 5;
                 std::memcpy(n.ssid, "Wi-Fi", 5);
                 r.all.insert(r.all.begin(), n);
+                r.nameless = true;
             }
     return r;
 }
@@ -180,8 +175,9 @@ Bytes elements(const Network& n) {
     if (n.mhz < 5000) e.put<u8>(3).put<u8>(1).put(static_cast<u8>(n.mhz == 2484 ? 14 : (n.mhz - 2407) / 5));
     if (n.security != kOpen) {
         static constexpr u8 kRsn[] = {0x30, 20, 1, 0, 0, 0x0F, 0xAC, 4 /*CCMP*/, 1, 0, 0, 0x0F, 0xAC, 4, 1, 0, 0, 0x0F, 0xAC};
-        // Whatever the network that is in use wants, Android has given it.
-        e.raw(kRsn, sizeof kRsn).put<u8>(n.security == kEnterprise && !n.here ? 1 : 2).put<u16>(0);
+        // Whatever a network wants, a password or an account, is asked by Android. For Windows it is always a password, one
+        // that pntwifi.dll's profile of the network has.
+        e.raw(kRsn, sizeof kRsn).put<u8>(2).put<u16>(0);
     }
     return e;
 }
@@ -204,6 +200,8 @@ void add_network(Bytes& b, const Network& n) {
 constexpr u32 kByWindows = 7 /*DISASSOCIATED_BY_OS*/, kAssociationLost = 0xC /*ROAMING_ASSOCIATION_LOST*/;
 constexpr u32 kOver = 0x1000000;  // nwifi.sys' own: all ports are down, and no other access point is looked for
 
+void tell_soon(u32 ms = 50);
+
 struct Opened {
     enum { Adapter, Android } what;  // the adapter for WlanSvc, or the file for pntwifi.dll
 };
@@ -217,6 +215,26 @@ struct Radio : Opened {
     u32 quality = 0;
     bool on[std::size(kPhys)] = {true, true, true};  // Windows' own switch, for each kind of radio
     bool android_on = true;                          // as Android had it last
+    u64 opened = win32k::now_ms();
+
+    // Windows has asked for a network that Android is not in. The user chooses it in Android, in the panel that the app
+    // opens, and it is not known which one they take there. This is open until Android is in another network than `from`,
+    // or until the time is over: soon after the user has come back, but later if Android is between two networks then.
+    static constexpr u64 kPatience = 60'000, kUnchanged = 3'000, kBetween = 12'000;  // ms
+    bool joining = false;
+    std::string from;
+    u64 until = 0;
+    u32 back = 0;       // Air's, as it was
+    u64 closed = 0;     // when the user came back
+    u64 ends = 0;       // when it is over as things are now
+    u32 connects = 0;   // how often Windows has asked for a network
+
+    // What happens at once here takes a radio its time, and Windows' programs are written for that: the answer to WlanSvc's
+    // request, then the association, and the interface is up when WlanSvc has dealt with it.
+    static constexpr u64 kAssociation = 150, kLink = 250;  // ms
+    u64 quiet = 0;  // until when WlanSvc is told nothing
+
+    ~Radio() { if (what == Adapter) leave(), interface_down(false); }
 
     void message(u32 what, const std::string& data) {
         Bytes m;
@@ -236,41 +254,56 @@ struct Radio : Opened {
         message(8, Bytes().put<u8>(0x80).put<u8>(1).put<u16>(0xC).put<u32>(1).put<u32>(0xC).raw(bssid, 6).put(static_cast<u8>(percent)));
     }
     // The port is down: {who, port, why (DOT11_ASSOC_STATUS), 0}
-    void left(u32 why) {
+    void leave() {
+        if (!joined.empty() && air().joined.exchange(false)) {
+            air().left = win32k::now_ms();
+            phone().changed.notify_all();
+        }
         joined.clear();
-        air().join_epoch.fetch_add(1, std::memory_order_acq_rel);
-        air().join_state.store(kJoinIdle, std::memory_order_release);
+    }
+    void left(u32 why) {
+        leave();
+        interface_down(false);
         message(1, Bytes().raw(bssid, 6).zero(2).put(kPort).put(why).put<u32>(0));
     }
     // How joining went: {.., why not}
     void complete(u32 why) { message(9, Bytes().zero(0x10).put(why).zero(4)); }
+    void wait_for_android(const Around& a) {
+        joining = true, from = a.here() ? a.here()->name() : "";
+        ends = until = win32k::now_ms() + kPatience, back = air().back, closed = 0;
+        air().left = 0;  // it will take a while, and Android is still in its network
+        ++phone().network;
+        phone().changed.notify_all();
+    }
+    void still_joining(const Around& a) {
+        const Network* n = a.here();
+        const u64 now = win32k::now_ms();
+        if (back != air().back) back = air().back, closed = now;
+        ends = closed ? std::min(until, closed + (n && n->name() == from ? kUnchanged : kBetween)) : until;
+        if (n && n->name() == wanted) return joining = false, association(*n);
+        // Another one than Windows wants: this has failed, and pntwifi.dll asks for that one next.
+        if ((n && !a.nameless && n->name() != from) || !a.on || now >= ends) joining = false;
+    }
     // What changed in the air since the last look.
     void look() {
         const u32 now = news();
-        if (now == seen) return;
+        if (now == seen && !joining) return;
         seen = now;
         const Around a = around();
-        if (a.on != android_on) {
-            android_on = a.on;
-            air().user_wifi_on.store(a.on, std::memory_order_release);
-            turn_all(a.on);
-        }
+        if (a.on != android_on) turn_all(android_on = a.on);
+        if (joining) return still_joining(a);
         if (joined.empty()) return;
         const Network* n = a.here();
-        if (!n || n->name() != joined || !air().user_wifi_on.load(std::memory_order_acquire)) {
-            left(kAssociationLost);  // and looks for another access point until Windows ends that
-            notify_network_change();
-        } else if (pn::quality(n->dbm) != quality) signal(pn::quality(n->dbm));
+        if (!n || n->name() != joined) left(kAssociationLost);  // and looks for another access point until Windows ends that
+        else if (pn::quality(n->dbm) != quality) signal(pn::quality(n->dbm));
     }
     // The network is joined: {who, port, two flags} and DOT11_ASSOCIATION_COMPLETION_PARAMETERS, then the end.
     void association(const Network& n) {
         const bool secure = n.security != kOpen;
-        joined = wanted;
-        // Disconnect both adapters while WlanSvc drains association/security/signal messages;
-        // wifi_read() promotes kJoinAssociating -> kJoinConnected 250 ms after the last message is read
-        // so Wcmsvc always sees a clean disconnect -> connected transition after WlanSvc has its profile active.
-        const u32 epoch = air().join_epoch.fetch_add(1, std::memory_order_acq_rel) + 1;
-        air().join_state.store(kJoinAssociating, std::memory_order_release);
+        joined = wanted, quiet = win32k::now_ms() + kAssociation;
+        air().joined = true;
+        interface_down(true);
+        tell_soon(kAssociation + 5);
         address_of(joined, bssid);
         // What the station and the access point have said of themselves: Windows takes the cipher from there.
         const Bytes e = elements(n);
@@ -295,16 +328,6 @@ struct Radio : Opened {
             message(0xB, Bytes().raw(who.data(), who.size()).put<u32>(0).put<u32>(0));
         }
         signal(pn::quality(n.dbm));
-        // Watchdog: never leave the adapters disconnected for more than 2 seconds if WlanSvc stalls.
-        std::thread([epoch] {
-            ::usleep(2'000'000);
-            u32 expected = kJoinAssociating;
-            if (air().join_epoch.load(std::memory_order_acquire) == epoch &&
-                air().join_state.compare_exchange_strong(expected, kJoinConnected, std::memory_order_acq_rel)) {
-                logf("[wifi] association watchdog promoted Wi-Fi adapter to connected");
-                notify_network_change();
-            }
-        }).detach();
     }
 };
 Radio& radio(const File& f) { return *std::static_pointer_cast<Radio>(f.state); }
@@ -321,11 +344,67 @@ bool settings_in_front() {
     return false;
 }
 
+// Which network Android uses, and whether its Wi-Fi is on, no app decides but the user, in Android's own panel (W panel,
+// phone.hpp). The app opens it if the user sees the app, and says when it is closed: W back. One wish can come here in
+// several requests: a switch for each radio, or a network left and the next one asked for.
+//
+// WlanSvc does these things for any program, and one that does them again and again must not keep the user in that panel. So
+// there are three within a minute, unless Android's network has changed, and then it is as if the app had not opened it.
+void show_android(const char* why) {
+    const u64 now = win32k::now_ms();
+    bool often = false;
+    {
+        win32k::UserGuard g;
+        u64(&shown)[3] = air().shown;
+        if (shown[0] && now - shown[0] < 2000) return;
+        often = shown[2] && now - shown[2] < 60'000;
+        if (!often) shown[2] = shown[1], shown[1] = shown[0], shown[0] = now;
+    }
+    PN_INFO("[wifi] %s: %s", why, often ? "not again, there were three within a minute" : "Android's panel");
+    if (!often) {
+        win32k::tell_display("W panel");
+        return;
+    }
+    came_back();
+    tell_soon();
+}
+
 bool is(const File& f, decltype(Opened::what) what) { return f.state && std::static_pointer_cast<Opened>(f.state)->what == what; }
 
 // After the request at hand has its answer: before that the service does not expect the news.
-void tell_soon() {
-    std::thread([] { ::usleep(50'000); retry_io(); }).detach();
+void tell_soon(u32 ms) {
+    std::thread([ms] { ::usleep(ms * 1000); retry_io(); }).detach();
+}
+
+// Ends a wish when its time is over; the app's lines end it before that. Of this one wish only, a next one has its own.
+void keep_looking(const std::shared_ptr<File>& f, u32 wish) {
+    std::thread([w = std::weak_ptr<File>(f), wish] {
+        Phone& p = phone();
+        for (;;) {
+            const u32 seq = p.changed.seq;
+            u64 end = 0;
+            {
+                auto file = w.lock();
+                if (!file) return;
+                Radio& r = radio(*file);
+                std::lock_guard lk(r.mu);
+                if (r.connects != wish) return;
+                r.look();
+                if (r.joining) end = r.ends;
+            }
+            retry_io();
+            const u64 now = win32k::now_ms();
+            if (!end) return;
+            if (now < end) p.changed.wait(seq, end - now);
+        }
+    }).detach();
+}
+
+// The answer to a request for a network. That it failed stands in there; a request that fails itself is another thing.
+bool connected(u64 out, u32 out_len, u64& info, bool yes) {
+    std::memset(gp<void>(out), 0, out_len);
+    if (out_len >= 4 && !yes) *gp<u32>(out) = 0xC0000001;
+    return info = out_len, true;
 }
 
 NTSTATUS answer(const std::string& data, u64 out, u32 out_len, u64& info) {
@@ -394,171 +473,9 @@ bool query(Radio& r, u32 code, u32 out_len, Bytes& b) {
 }  // namespace
 
 bool has_wifi_adapter() { return air().adapter == 1; }
-bool wifi_os_enabled() { return !win32k::session_has(win32k::SLOT_WIFI) || air().user_wifi_on.load(std::memory_order_acquire); }
-bool wifi_is_joined() { return win32k::session_has(win32k::SLOT_WIFI) && air().adapter == 1 && air().user_wifi_on.load(std::memory_order_acquire) && air().join_state.load(std::memory_order_acquire) == kJoinConnected; }
-bool wifi_is_associating() { return win32k::session_has(win32k::SLOT_WIFI) && air().adapter == 1 && air().join_state.load(std::memory_order_acquire) == kJoinAssociating; }
-
-namespace {
-
-std::vector<u8> reg_sz_bytes(const std::u16string& s) {
-    std::vector<u8> out((s.size() + 1) * 2, 0);
-    std::memcpy(out.data(), s.data(), s.size() * 2);
-    return out;
-}
-
-std::vector<u8> reg_multi_sz_bytes(const std::vector<std::u16string>& list) {
-    std::vector<u8> out;
-    for (const auto& s : list) {
-        const size_t at = out.size();
-        out.resize(at + (s.size() + 1) * 2, 0);
-        std::memcpy(out.data() + at, s.data(), s.size() * 2);
-    }
-    out.push_back(0);
-    out.push_back(0);
-    return out;
-}
-
-std::vector<std::u16string> parse_multi_sz(const RegValue* v) {
-    std::vector<std::u16string> items;
-    if (!v || v->data.size() < 2) return items;
-    const size_t n = v->data.size() / 2;
-    const auto* w = reinterpret_cast<const char16_t*>(v->data.data());
-    size_t i = 0;
-    while (i < n && w[i] != 0) {
-        size_t j = i;
-        while (j < n && w[j] != 0) ++j;
-        items.emplace_back(w + i, j - i);
-        i = j + 1;
-    }
-    return items;
-}
-
-bool ieq_u16(const std::u16string& a, const std::u16string& b) {
-    if (a.size() != b.size()) return false;
-    for (size_t i = 0; i < a.size(); ++i) {
-        char16_t ca = a[i], cb = b[i];
-        if (ca >= 'A' && ca <= 'Z') ca += 32;
-        if (cb >= 'A' && cb <= 'Z') cb += 32;
-        if (ca != cb) return false;
-    }
-    return true;
-}
-
-// Auto-provisions the exact profiles/wifi.toml registry keys when pntwifi.dll is present on the drive
-// (e.g. deployed from APK overlay onto an existing drive whose image had WlanSvc disabled).
-void ensure_wifi_registry() {
-    ResolvedPath rp;
-    if (!nt_success(resolve_nt_path(u"\\SystemRoot\\System32\\pntwifi.dll", rp)) || !rp.exists) {
-        logf("[wifi] ensure_wifi_registry: pntwifi.dll missing at System32");
-        return;
-    }
-
-    RegistryLock lk;
-    auto set_dword = [](RegNode& key, const std::u16string& name, u32 val) {
-        reg_set_value(key, name, reg::REG_DWORD, reinterpret_cast<const u8*>(&val), 4);
-    };
-    auto set_sz = [](RegNode& key, const std::u16string& name, u32 type, const std::u16string& s) {
-        auto b = reg_sz_bytes(s);
-        reg_set_value(key, name, type, b.data(), b.size());
-    };
-    auto set_multi = [](RegNode& key, const std::u16string& name, const std::vector<std::u16string>& list) {
-        auto b = reg_multi_sz_bytes(list);
-        reg_set_value(key, name, reg::REG_MULTI_SZ, b.data(), b.size());
-    };
-    auto read_sz = [](const RegValue* v) -> std::u16string {
-        if (!v || v->data.size() < 2) return {};
-        std::u16string s(reinterpret_cast<const char16_t*>(v->data.data()), v->data.size() / 2);
-        while (!s.empty() && s.back() == 0) s.pop_back();
-        return s;
-    };
-
-    bool changed = false;
-    std::shared_ptr<RegNode> wlan;
-    if (nt_success(reg_open(u"\\REGISTRY\\MACHINE\\SYSTEM\\CurrentControlSet\\Services\\WlanSvc", false, wlan))) {
-        const RegValue* st = reg_value(*wlan, u"Start");
-        if (!st || st->data.size() < 4 || st->data[0] >= 4) {
-            set_dword(*wlan, u"Start", 2);
-            changed = true;
-        }
-        const std::u16string want_img = u"%SystemRoot%\\system32\\svchost.exe -k netsvcs";
-        if (!ieq_u16(read_sz(reg_value(*wlan, u"ImagePath")), want_img)) {
-            set_sz(*wlan, u"ImagePath", reg::REG_EXPAND_SZ, want_img);
-            changed = true;
-        }
-        auto deps = parse_multi_sz(reg_value(*wlan, u"DependOnService"));
-        if (deps.size() != 1 || !ieq_u16(deps[0], u"RpcSs")) {
-            set_multi(*wlan, u"DependOnService", {u"RpcSs"});
-            changed = true;
-        }
-    }
-
-    std::shared_ptr<RegNode> ux;
-    bool made = false;
-    if (nt_success(reg_create(u"\\REGISTRY\\MACHINE\\SYSTEM\\CurrentControlSet\\Control\\NetworkUxManager\\Windows.Networking.UX.Internal.WlanMediaManager",
-                              0, u"", ux, made))) {
-        const RegValue* act = reg_value(*ux, u"Active");
-        if (!act || act->data.size() < 4 || act->data[0] != 1) {
-            set_dword(*ux, u"Active", 1);
-            changed = true;
-        }
-    }
-
-    std::shared_ptr<RegNode> svc;
-    if (nt_success(reg_create(u"\\REGISTRY\\MACHINE\\SYSTEM\\CurrentControlSet\\Services\\pntwifi", 0, u"", svc, made))) {
-        const RegValue* st = reg_value(*svc, u"Start");
-        if (made || !st || st->data.size() < 4 || st->data[0] >= 4) {
-            set_dword(*svc, u"Type", 0x20);
-            set_dword(*svc, u"Start", 2);
-            set_dword(*svc, u"ErrorControl", 1);
-            set_sz(*svc, u"ImagePath", reg::REG_EXPAND_SZ, u"%SystemRoot%\\system32\\svchost.exe -k netsvcs");
-            set_sz(*svc, u"ObjectName", reg::REG_SZ, u"LocalSystem");
-            set_multi(*svc, u"DependOnService", {u"WlanSvc"});
-            set_multi(*svc, u"RequiredPrivileges", {u"SeChangeNotifyPrivilege", u"SeImpersonatePrivilege"});
-            changed = true;
-        }
-        std::shared_ptr<RegNode> params;
-        if (nt_success(reg_create(u"\\REGISTRY\\MACHINE\\SYSTEM\\CurrentControlSet\\Services\\pntwifi\\Parameters", 0, u"", params, made))) {
-            if (made || !reg_value(*params, u"ServiceDll")) {
-                set_sz(*params, u"ServiceDll", reg::REG_EXPAND_SZ, u"%SystemRoot%\\System32\\pntwifi.dll");
-                changed = true;
-            }
-        }
-    }
-
-    std::shared_ptr<RegNode> svchost;
-    if (nt_success(reg_open(u"\\REGISTRY\\MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Svchost", false, svchost))) {
-        auto netsvcs = parse_multi_sz(reg_value(*svchost, u"netsvcs"));
-        bool mod_net = false;
-        for (const std::u16string& name : {std::u16string(u"WlanSvc"), std::u16string(u"pntwifi")}) {
-            if (std::none_of(netsvcs.begin(), netsvcs.end(), [&](const auto& x) { return ieq_u16(x, name); })) {
-                netsvcs.push_back(name);
-                mod_net = true;
-            }
-        }
-        if (mod_net) {
-            set_multi(*svchost, u"netsvcs", netsvcs);
-            changed = true;
-        }
-        auto lsnr = parse_multi_sz(reg_value(*svchost, u"LocalSystemNetworkRestricted"));
-        const size_t before = lsnr.size();
-        std::erase_if(lsnr, [](const auto& x) { return ieq_u16(x, u"WlanSvc"); });
-        if (lsnr.size() != before) {
-            set_multi(*svchost, u"LocalSystemNetworkRestricted", lsnr);
-            changed = true;
-        }
-    }
-
-    if (changed) {
-        registry_flush();
-        logf("[wifi] auto-configured WlanSvc (netsvcs) and pntwifi from overlay pntwifi.dll");
-    }
-}
-
-}  // namespace
 
 void wifi_init() {
     if (air().adapter) return;
-    ensure_wifi_registry();
     auto may_start = [](const std::u16string& service) {
         std::shared_ptr<RegNode> key;
         if (!nt_success(reg_open(u"\\REGISTRY\\MACHINE\\SYSTEM\\CurrentControlSet\\Services\\" + service, false, key))) return false;
@@ -570,13 +487,13 @@ void wifi_init() {
     const bool yes = wish ? *wish == '1' : may_start(u"WlanSvc") && may_start(u"pntwifi");
     air().adapter = yes ? 1 : 2;
     if (yes) announce_adapters();
-    logf("[wifi] Windows gets %s", yes ? "a Wi-Fi adapter" : "no Wi-Fi adapter: its services for one are not on this drive or disabled");
+    PN_INFO("[wifi] Windows gets %s", yes ? "a Wi-Fi adapter" : "no Wi-Fi adapter: its services for one are not on this drive or disabled");
 }
 
 bool wifi_line(const char* text) {
     if (std::strcmp(text, "back") == 0) {
-        air().panel_back.fetch_add(1, std::memory_order_acq_rel);
-        PN_INFO("[wifi] user returned from Android Wi-Fi panel");
+        came_back();
+        PN_INFO("[phone] back from Android's networks");
         return true;
     }
     Air next;
@@ -597,19 +514,16 @@ bool wifi_line(const char* text) {
         }
         used = end;
     }
-    bool net_switched = false;
-    {
-        win32k::UserGuard g;
-        Air& a = air();
-        std::string prev_here, next_here;
-        for (u32 i = 0; i < a.count; ++i) if (a.all[i].here) prev_here = a.all[i].name();
-        for (u32 i = 0; i < next.count; ++i) if (next.all[i].here) next_here = next.all[i].name();
-        net_switched = (a.on != next.on) || (prev_here != next_here);
-        a.told = true, a.on = next.on, a.count = next.count;
-        std::copy(next.all, next.all + next.count, a.all);
-        ++a.news;
-    }
-    if (net_switched) reset_panel_budget();
+    win32k::UserGuard g;
+    Air& a = air();
+    const auto used_of = [](const Air& a) {
+        for (u32 i = 0; i < a.count; ++i) if (a.all[i].here) return a.all[i].name();
+        return std::string();
+    };
+    if (a.on != next.on || used_of(a) != used_of(next)) std::fill(std::begin(a.shown), std::end(a.shown), 0);
+    a.told = true, a.on = next.on, a.count = next.count;
+    std::copy(next.all, next.all + next.count, a.all);
+    ++a.news;
     PN_INFO("[phone] Wi-Fi is %s, with %u networks", on ? "on" : "off", next.count);
     return true;
 }
@@ -622,8 +536,10 @@ struct Present {
 };
 struct Watcher : Opened {
     std::optional<Present> last;
-    u32 last_bump = 0;
+    u32 back = 0;
 };
+// From pntwifi.dll: the user has made Windows forget a network that is around.
+constexpr u32 kForgotten = 0x12FF00;
 
 std::shared_ptr<File> wifi_open(const std::u16string& device) {
     if (device.compare(0, 11, u"NATIVEWIFIP") != 0 || !has_wifi_adapter()) return nullptr;
@@ -637,10 +553,9 @@ std::shared_ptr<File> wifi_open(const std::u16string& device) {
     auto f = make_fd_file(-1, false, Device::Wifi);
     if (for_us) {
         auto w = std::make_shared<Watcher>();
-        w->what = Opened::Android;
+        w->what = Opened::Android, w->back = air().back;
         f->state = w;
         retry_with_network();
-        logf("[wifi] pntwifi opened NATIVEWIFIP\\ANDROID");
     } else if (device.size() > 12) {
         auto r = std::make_shared<Radio>();
         r->what = Opened::Adapter;
@@ -648,8 +563,8 @@ std::shared_ptr<File> wifi_open(const std::u16string& device) {
         r->android_on = around().on;
         for (bool& on : r->on) on = r->android_on;
         f->state = r;
+        air().open = static_cast<u32>(getpid()) * 8;
         retry_with_network();
-        logf("[wifi] WlanSvc opened adapter %s", narrow(device.substr(12)).c_str());
     }
     attach_endpoint(*f, -1);
     return f;
@@ -666,11 +581,10 @@ NTSTATUS wifi_read(Call& c, const std::shared_ptr<File>& f, u64 buf, u32 len) {
             p.security = n->security == kOpen ? kOpen : kPassword, p.length = n->length;
             std::memcpy(p.ssid, n->ssid, n->length);
         }
+        // Told again when the user comes back from Android's networks: Windows may have left the network, or have Wi-Fi off.
         auto& watcher = *std::static_pointer_cast<Watcher>(file->state);
-        const u32 bump = air().watcher_bump.load(std::memory_order_acquire);
-        if (watcher.last == p && watcher.last_bump == bump) return false;
-        watcher.last = p;
-        watcher.last_bump = bump;
+        if (watcher.last == p && watcher.back == air().back) return false;
+        watcher.last = p, watcher.back = air().back;
         s = answer({reinterpret_cast<const char*>(&p), sizeof p}, buf, len, info);
         return true;
     });
@@ -680,26 +594,21 @@ NTSTATUS wifi_read(Call& c, const std::shared_ptr<File>& f, u64 buf, u32 len) {
         Radio& r = radio(*file);
         std::lock_guard lk(r.mu);
         r.look();
-        if (r.messages.empty()) return false;
+        if (r.messages.empty() || win32k::now_ms() < r.quiet) return false;
         const std::string& m = r.messages.front();
         PN_INFO("[wifi] message %u, %zu bytes, room for %u", *reinterpret_cast<const u32*>(m.data()), m.size(), len);
         s = answer(len < m.size() ? m.substr(0, 8) : m, buf, len, info);  // {what, bytes}: it is read again with more room
         if (len < m.size()) s = st::BUFFER_OVERFLOW;
-        else {
-            r.messages.pop_front();
-            if (r.messages.empty() && air().join_state.load(std::memory_order_acquire) == kJoinAssociating) {
-                const u32 epoch = air().join_epoch.load(std::memory_order_acquire);
-                std::thread([epoch] {
-                    ::usleep(250'000);
-                    u32 expected = kJoinAssociating;
-                    if (air().join_epoch.load(std::memory_order_acquire) == epoch &&
-                        air().join_state.compare_exchange_strong(expected, kJoinConnected, std::memory_order_acq_rel)) {
-                        logf("[wifi] Wi-Fi adapter connected (Wcmsvc notified after 250ms settle)");
-                        notify_network_change();
-                    }
-                }).detach();
-            }
-        }
+        else r.messages.pop_front();
+        if (r.messages.empty() && !r.joined.empty() && air().down)
+            std::thread([w, connects = r.connects] {
+                ::usleep(Radio::kLink * 1000);
+                auto file = w.lock();
+                if (!file) return;
+                Radio& r = radio(*file);
+                std::lock_guard lk(r.mu);
+                if (r.connects == connects && !r.joined.empty()) interface_down(false);
+            }).detach();
         return true;
     });
 }
@@ -709,6 +618,10 @@ NTSTATUS wifi_ioctl(Call& c, const std::shared_ptr<File>& f, u32 code, u64 in, u
         if (s < 0xC0000000) complete_io(c, c.arg(1), c.arg(4), s, info);
         return s;
     };
+    if (is(*f, Opened::Android) && code == kForgotten) {
+        if (settings_in_front()) show_android("a network is forgotten in Windows");
+        return done(st::SUCCESS, 0);
+    }
     if (!is(*f, Opened::Adapter)) {
         PN_REFUSED("[wifi] request %x (%u, %u bytes) without an adapter", code, in_len, out_len);
         return st::INVALID_DEVICE_REQUEST;
@@ -732,32 +645,21 @@ NTSTATUS wifi_ioctl(Call& c, const std::shared_ptr<File>& f, u32 code, u64 in, u
     const bool plain = code == 0x12C010 || code == 0x12C334 || code == 0x12C1D4;
     if (plain) PN_INFO("[wifi] %x set to %x", code, value);
     else PN_INFO("[wifi] %x set, %u bytes", code, in_len);
+    const bool front = (code == 0x1280F8 || code == 0x1280FC || code == 0x12C1D4) && settings_in_front();
     std::unique_lock lk(r.mu);
     switch (code) {
         case 0x12C010: r.mode = in_len >= 12 ? gp<u32>(in)[2] : value; break;
         case 0x12C334: r.phy = std::min<u32>(value, std::size(kPhys) - 1); break;
         case 0x12C1D4: {
-            const bool want_on = value != 0;
-            r.turn(r.phy, want_on);
-            bool any_phy_on = false;
-            for (bool p_on : r.on) any_phy_on |= p_on;
-            const bool prev = air().user_wifi_on.exchange(any_phy_on, std::memory_order_acq_rel);
-            if (prev != any_phy_on) logf("[wifi] radio power state -> %s (phy %u = %d)", any_phy_on ? "on" : "off", r.phy, want_on);
-            if (!any_phy_on) {
-                if (!r.joined.empty()) {
-                    r.left(kByWindows);
-                    r.left(kOver);
-                }
-                air().join_epoch.fetch_add(1, std::memory_order_acq_rel);
-                air().join_state.store(kJoinIdle, std::memory_order_release);
-                if (prev) notify_network_change();
-            } else {
-                air().watcher_bump.fetch_add(1, std::memory_order_acq_rel);
-                ++air().news;
-                if (!prev) notify_network_change();
-                if (!around().on && settings_in_front()) ask_wifi_panel();
-            }
+            // WlanSvc sets the switch at its start, too, as it was in the last session, and pntwifi.dll only to what Android
+            // has. Anything else is the user's wish, from the settings or the action centre.
+            constexpr u64 kStarted = 30'000;
+            const bool to = value != 0;
+            const bool wish = r.on[r.phy] != to && around().on != to && (front || win32k::now_ms() - r.opened > kStarted);
+            r.turn(r.phy, to);
             tell_soon();
+            lk.unlock();
+            if (wish) show_android("the switch in Windows");
             break;
         }
         case 0x12C118: r.wanted.assign(gp<char>(in) + 8, std::min<u32>(value, 32)); break;  // DOT11_SSID
@@ -770,66 +672,31 @@ NTSTATUS wifi_ioctl(Call& c, const std::shared_ptr<File>& f, u32 code, u64 in, u
             return submit_io(c, f, 0, [out_len](NTSTATUS& s, u64& info, NTSTATUS end) { return s = end, info = out_len, true; });
         }
         case 0x128020:  // reset: from here on nothing is joined
-            r.joined.clear();
-            air().join_epoch.fetch_add(1, std::memory_order_acq_rel);
-            if (air().join_state.exchange(kJoinIdle, std::memory_order_acq_rel) != kJoinIdle) notify_network_change();
+            r.leave();
             break;
         case 0x1280F8: {
             const Around a = around();
             const Network* n = a.here();
-            if (n && n->name() == r.wanted && air().user_wifi_on.load(std::memory_order_acquire)) {
-                logf("[wifi] associating with Android Wi-Fi (security=%u, %u MHz, %d dBm)", n->security, n->mhz, n->dbm);
+            ++r.connects;
+            if (!r.joined.empty()) r.left(kByWindows);
+            if (n && n->name() == r.wanted) {
+                r.joining = false;
                 r.association(*n);
-                notify_network_change();
-                tell_soon();
-            } else if (settings_in_front() && ask_wifi_panel()) {
-                // User chose another network in Windows Wi-Fi settings: open Android's Wi-Fi panel and hold this
-                // join request pending until Android switches or the user returns (docs/research/10-wifi.md, section 9).
-                const std::string target = r.wanted;
-                const u32 back_before = air().panel_back.load(std::memory_order_acquire);
-                const u64 started_ms = win32k::now_ms();
-                auto finished = std::make_shared<std::atomic<bool>>(false);
-                lk.unlock();
-                const NTSTATUS s = submit_io(
-                    c, f, 0,
-                    [w = std::weak_ptr<File>(f), out, out_len, target, back_before, started_ms, finished, back_at = u64{0}](
-                        NTSTATUS& s, u64& info, NTSTATUS end) mutable {
-                        auto file = w.lock();
-                        if (end || !file) {
-                            finished->store(true, std::memory_order_release);
-                            return s = end ? end : 0xC0000120, true;
-                        }
-                        const Around cur = around();
-                        const Network* now_here = cur.here();
-                        if (now_here && now_here->name() == target && air().user_wifi_on.load(std::memory_order_acquire)) {
-                            Radio& rad = radio(*file);
-                            {
-                                std::lock_guard g(rad.mu);
-                                rad.wanted = target;
-                                rad.association(*now_here);
-                            }
-                            notify_network_change();
-                            tell_soon();
-                            finished->store(true, std::memory_order_release);
-                            std::memset(gp<void>(out), 0, out_len);
-                            return info = out_len, s = st::SUCCESS, true;
-                        }
-                        const u64 now = win32k::now_ms();
-                        if (!back_at && air().panel_back.load(std::memory_order_acquire) != back_before) back_at = now;
-                        const bool timed_out = (now - started_ms >= 45'000) || (back_at && now - back_at >= 3'000);
-                        if (!timed_out) return false;
-                        finished->store(true, std::memory_order_release);
-                        std::memset(gp<void>(out), 0, out_len);
-                        if (out_len >= 4) *gp<u32>(out) = 0xC0000001;
-                        return info = out_len, s = st::SUCCESS, true;
-                    });
-                std::thread([finished] {
-                    for (int i = 0; i < 100 && !finished->load(std::memory_order_acquire); ++i) {
-                        ::usleep(500'000);
-                        retry_io();
-                    }
-                }).detach();
-                return s;
+            } else if (front) {
+                r.wait_for_android(a);
+                const u32 wish = r.connects;
+                lk.unlock();  // the app may be slow to take the line
+                show_android("another network is chosen in Windows");
+                keep_looking(f, wish);
+                return submit_io(c, f, 0, [w = std::weak_ptr<File>(f), out, out_len](NTSTATUS& s, u64& info, NTSTATUS end) {
+                    auto file = w.lock();
+                    if (end || !file) return s = end ? end : 0xC0000120, true;
+                    Radio& r = radio(*file);
+                    std::lock_guard lk(r.mu);
+                    r.look();
+                    if (r.joining) return false;
+                    return connected(out, out_len, info, !r.joined.empty());
+                });
             } else {
                 // That it failed is said later. wlanmsm.dll frees the record of a request that fails at once, although
                 // the thread pool still has its completion.
@@ -837,9 +704,7 @@ NTSTATUS wifi_ioctl(Call& c, const std::shared_ptr<File>& f, u32 code, u64 in, u
                 const NTSTATUS s = submit_io(c, f, 0, [out, out_len, now = true](NTSTATUS& s, u64& info, NTSTATUS end) mutable {
                     if (std::exchange(now, false)) return false;
                     if (end) return s = end, true;
-                    std::memset(gp<void>(out), 0, out_len);
-                    if (out_len >= 4) *gp<u32>(out) = 0xC0000001;
-                    return info = out_len, true;
+                    return connected(out, out_len, info, false);
                 });
                 tell_soon();
                 return s;
@@ -847,15 +712,77 @@ NTSTATUS wifi_ioctl(Call& c, const std::shared_ptr<File>& f, u32 code, u64 in, u
             break;
         }
         case 0x1280FC:
+            if (front && !r.joined.empty()) {
+                // The user's "Disconnect", unless Windows asks for a network next, or Android has left this one.
+                const Around a = around();
+                if (a.here() && a.here()->name() == r.joined)
+                    std::thread([w = std::weak_ptr<File>(f), connects = r.connects] {
+                        ::usleep(700'000);
+                        auto file = w.lock();
+                        if (!file) return;
+                        {
+                            Radio& r = radio(*file);
+                            std::lock_guard lk(r.mu);
+                            if (r.connects != connects) return;
+                        }
+                        show_android("the network is left in Windows");
+                    }).detach();
+            }
+            r.joining = false;
             if (!r.joined.empty()) r.left(kByWindows);
             r.left(kOver);
-            air().join_epoch.fetch_add(1, std::memory_order_acq_rel);
-            if (air().join_state.exchange(kJoinIdle, std::memory_order_acq_rel) != kJoinIdle) notify_network_change();
             tell_soon();
             break;
     }
     std::memset(gp<void>(out), 0, out_len);
     return done(st::SUCCESS, out_len);
+}
+
+bool wifi_down() { return win32k::now_ms() < air().down; }
+
+bool wifi_apart() {
+    const u64 left = air().left;
+    return !air().joined && (!left || win32k::now_ms() >= left + kApart);
+}
+
+void wifi_new_network(const char* before, const char* now) {
+    const auto id = [](const char* line) {  // its number; a network that is not Wi-Fi is none of WlanSvc's
+        int n = -1;
+        return std::sscanf(line, "wifi %*d %*d %*s %d", &n) == 1 ? n : -1;
+    };
+    if (air().open && !air().joined && id(now) != id(before)) air().left = win32k::now_ms();
+}
+
+// In the session's host: ends what WlanSvc's process did not. That a time is over is known without it (wifi_down, wifi_apart),
+// but who waits for a change has to hear of it.
+void wifi_host_init() {
+    on_death([](const Death& d) {
+        u32 who = d.pid;
+        if (!air().open.compare_exchange_strong(who, 0)) return;
+        air().joined = false, air().left = air().down = 0;  // the next WlanSvc takes a while
+        PN_INFO("[wifi] WlanSvc's process has ended");
+        ++phone().network;
+        phone().changed.notify_all();
+    });
+    std::thread([] {
+        Phone& p = phone();
+        for (;;) {
+            const u32 seq = p.changed.seq;
+            const u64 now = win32k::now_ms(), down = air().down, left = air().left;
+            u64 next = now + 3'600'000;
+            const auto over = [&](std::atomic<u64>& what, u64 was, u64 at, const char* news) {
+                if (now < at) return next = std::min(next, at), false;
+                if (!what.compare_exchange_strong(was, 0)) return true;
+                PN_INFO("[wifi] %s", news);
+                ++p.network;
+                p.changed.notify_all();
+                return true;
+            };
+            if (down && over(air().down, down, down, "the interface is up again, though WlanSvc is not ready")) continue;
+            if (left && !air().joined && over(air().left, left, left + kApart, "WlanSvc has joined no network")) continue;
+            p.changed.wait(seq, next - now);
+        }
+    }).detach();
 }
 
 }  // namespace pn

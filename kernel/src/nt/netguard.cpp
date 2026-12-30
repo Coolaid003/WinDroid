@@ -8,10 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 
-#include "../boot.hpp"
 #include "../log.hpp"
-#include "../phone.hpp"
-#include "wifi.hpp"
 
 namespace pn {
 
@@ -23,17 +20,13 @@ in_addr* v4_of(sockaddr_storage& a) {
 }
 
 bool offline(const sockaddr_storage* to) {
-    static const bool env_offline = [] {
+    static const bool on = [] {
         const char* v = ::getenv("POCKETNT_OFFLINE");
         const bool set = v && *v && *v != '0';
         if (set) PN_INFO("[net] POCKETNT_OFFLINE: nothing is sent to other devices");
         return set;
     }();
-    const bool blocked = env_offline || (windows_mobile() && !network_allowed_by_os());
-    if (!blocked) return false;
-    static std::atomic<bool> logged_block{false};
-    if (!logged_block.exchange(true))
-        logf("[net] network blocked by OS switch (wifi_on=%d, net='%s')", wifi_os_enabled(), phone().network_line);
+    if (!on) return false;
     if (to) {
         sockaddr_storage a = *to;
         const in_addr* v4 = v4_of(a);

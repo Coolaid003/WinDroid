@@ -5,6 +5,7 @@
 //                                               that addresses may have changed, too
 //   W <on 0|1> {<used 0|1> <security> <dBm> <MHz> <name>}...    Wi-Fi: the networks around, and which of them Android uses.
 //                                               Security: 0 none, 1 a password, 2 accounts; the name in hexadecimal digits
+//   W back                                      Android's panel of networks (W panel, host.cpp) is closed, or was not opened
 //   Z <place>                                   the time zone, as Europe/Berlin; again when the clock was set
 #pragma once
 #include <string>
@@ -22,9 +23,6 @@ struct Phone {
     char network_line[128] = {}, place[64] = {};
 };
 inline Phone& phone() { return win32k::shared_state<Phone>(win32k::SLOT_PHONE); }
-
-// True when Windows OS allows outbound traffic over Android's current default network.
-bool network_allowed_by_os();
 
 // For the session's host. False: not such a line.
 bool phone_line(const std::string& line);
