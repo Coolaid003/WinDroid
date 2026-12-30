@@ -164,7 +164,7 @@ class MainActivity : Activity() {
      * Not the panel for the internet: that one is a window of the status bar's, and nobody would tell when it is closed.
      */
     private fun openNetworks(): Boolean {
-        if (!resumed || session.state != Session.State.Running) return false
+        if (!resumed || session.state != Session.State.Running || settingsBarred()) return false
         return listOf(Settings.Panel.ACTION_WIFI, Settings.ACTION_WIFI_SETTINGS).any { runCatching { startActivity(Intent(it)) }.isSuccess }
     }
 
@@ -327,7 +327,7 @@ class MainActivity : Activity() {
     private fun onlySettingsHelp(title: Int, how: Int) {
         if (isFinishing || blocked?.isShowing == true) return
         blocked = Ask(this, getString(title), getString(how), R.string.camera_blocked_open) {
-            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+            if (!settingsBarred()) startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
         }.apply { show() }
     }
 

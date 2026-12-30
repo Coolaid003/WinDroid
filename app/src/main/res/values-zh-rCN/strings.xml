@@ -125,6 +125,12 @@
     <string name="settings_title">设置</string>
     <string name="settings_line">%1$s：%2$s</string>
     <string name="settings_system">系统</string>
+    <string name="pin_screen">固定 WinDroid</string>
+    <string name="unpin_screen">解除固定</string>
+    <string name="pin_hint">防止误滑回 Android 桌面。请在系统提示中确认。要解除固定，请回到设置 → 系统。</string>
+    <string name="pinned_hint">WinDroid 已固定。也可以用 Android 系统手势解除固定。系统可能会要求你解锁手机。</string>
+    <string name="pinned_no_settings">请先解除固定：WinDroid 固定时，Android 不会打开系统设置。</string>
+    <string name="pinning_unavailable">Android 无法更改屏幕固定状态。</string>
     <string name="settings_graphics">图形</string>
     <string name="switch_on">开</string>
     <string name="switch_off">关</string>
