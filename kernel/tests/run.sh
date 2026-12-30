@@ -383,6 +383,9 @@ one() {
                 "$VM" log | grep -a BUDGET | sed -E 's/^<[0-9]+> ([0-9.]+ )?//; s/ for [0-9]+ s/ for * s/'
                 VARS="POCKETNT_PROCESSES=0 POCKETNT_SUSPENDED=2" run 60 'C:\t\budget.exe' keep
                 "$VM" log | grep -aE 'BUDGET|SUSPENDED' | sed -E 's/^<[0-9]+> ([0-9.]+ )?//; s/ for [0-9]+ s/ for * s/'
+                VARS="POCKETNT_PROCESSES=0 POCKETNT_MEMINFO=$DIR/$WINROOT/t/meminfo.txt" run 60 'C:\t\budget.exe' memory
+                "$VM" log | grep -aE 'BUDGET|MEMORY' | sed -E 's/^<[0-9]+> ([0-9.]+ )?//; s/ for [0-9]+ s/ for * s/'
+                on_device "rm -f $DIR/$WINROOT/t/meminfo.txt"
                 for what in front wait; do
                     VARS="POCKETNT_PROCESSES=8" run 60 'C:\t\budget.exe' $what
                     "$VM" log | grep -a BUDGET | sed -E 's/^<[0-9]+> ([0-9.]+ )?//; s/ for [0-9]+ s/ for * s/'

@@ -54,7 +54,8 @@ static void usage() {
                  "                        a.exe,b.exe: these programs, or apps: every program (one more process for each)\n"
                  "  POCKETNT_PROCESSES    how many processes the session may have before suspended apps are ended\n"
                  "                        for a new one (default 28; 0: no limit, see budget.hpp)\n"
-                 "  POCKETNT_SUSPENDED    how many suspended apps stay; of more, the one suspended longest is ended (default: all stay)\n"
+                 "  POCKETNT_SUSPENDED    how many suspended apps stay; of more, the one suspended longest is ended\n"
+                 "                        (default and 0: all stay until the phone is short of memory, then that one goes)\n"
                  "  POCKETNT_CANARY       PID,PID: processes that Android ends before ours; when one is gone, 3 fewer\n"
                  "docs/research/02-kernel.md has the ones for debugging.\n");
     std::exit(2);

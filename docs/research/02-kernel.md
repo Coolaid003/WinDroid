@@ -490,18 +490,42 @@ was in front just now**:
 
 The foreground window of win32k is not used in the phone's shell and cannot be used to decide this.
 
-**How many suspended apps are kept at most (`POCKETNT_SUSPENDED=n`)**. When the number of processes is not limited, Windows keeps
-every app that was ever opened, suspended, and on phones with little memory Android ends the whole app because of that. With this
-set, the host looks once a second: if more than n apps have been suspended for 1 second, it ends the one suspended the longest,
-until n are left.
-Which one is chosen, how it is ended and what the exceptions are is the same piece of code as for the budget above; it never
-refuses a start, and it and `POCKETNT_PROCESSES` do not affect each other. Not set, or 0: all are kept.
+**When the phone is short of memory** (`POCKETNT_SUSPENDED` not set, or 0; this is what the app passes). When the number of
+processes is not limited, Windows keeps every app that was ever opened, suspended, and on phones with little memory Android ends
+the whole app because of that. So once a second the host looks at `/proc/meminfo`. The phone counts as short of memory in two cases:
+
+- `MemAvailable` is less than a tenth of the memory (the bound is at least 512 MB and at most 1.5 GB);
+- less than a fifth of the swap is free, and `MemAvailable` is less than a third of the memory.
+
+Then it ends the app suspended the longest. The next one goes 3 seconds later at the earliest, when nobody is still about to end,
+and only if there is still too little: what an app had is free only a moment after its end.
+
+- Which one is chosen, how it is ended and what the exceptions are is the same piece of code as for the budget above. So these
+  stay: the app that was in front last; one that plays in the background, as Windows does not suspend it; one that was suspended
+  less than a second ago. It never refuses a start, and it and `POCKETNT_PROCESSES` do not affect each other.
+- `MemAvailable` also falls because of other Android apps. Then our suspended apps end as Android's own cached ones do, one every
+  3 seconds; what remains is Windows itself, the app in front and the one before it.
+- An app may read `/proc/meminfo`: SELinux allows it to every app (`allow appdomain proc_meminfo:file r_file_perms`) [policy of
+  AOSP 12, 14 and 16, read]. If it cannot be read, nothing is ended.
+- **Why the swap counts** [measured; a virtual machine with Android 16, 6 GB and 3 GB of zram, 14 apps opened, another program
+  taking memory]: when a tenth of the swap was left, 900 to 1800 MB were still "available", most of it files that would have to be
+  read again; the first bound is 598 MB there. At this tenth Android's killer (lmkd) no longer stops at cached apps. When memory was
+  taken very fast it ended the app itself, which was in front ("min watermark is breached and swap is low"), and all of Windows
+  with it, before a single suspended app had been ended.
+- With the second bound, memory taken at 64 MB a second [measured, the same machine]: Settings ended at 18 % of the swap, the
+  calculator 3 seconds later, then 23 % were free and nobody else ended. What an app had was free about a second after its end.
+- The bounds are chosen from this one machine. How phones behave, whose swap is often fuller, has not been measured. When
+  memory runs out within a second or two, one app every 3 seconds is too slow, whatever the bound.
+- Log: `[process] MEMORY: ended <name> (suspended for n s), a of t MB were available, f of s MB of swap`.
+
+**A cap on how many are kept (`POCKETNT_SUSPENDED=n`)**, in place of that. If more than n apps have been suspended for 1 second,
+the one suspended the longest ends, until n are left. The app no longer sets it (before 0.7.9: 3 for 4 GB, 5 for 6 GB, 8 for 8 GB
+and more).
 It counts by job: Cortana takes two (SearchUI.exe and RemindersServer.exe are one suspended job each), so with a limit of 3, only
 one other app remains while it is open [measured].
 backgroundTaskHost.exe, the host of background tasks, does not count: it is small (about 26 MB), and PSM ends it by itself after
 90 to 150 seconds; if it counted, a real app would be ended for it.
-Log: `[process] SUSPENDED: ended <name> (suspended for n s), m kept`. The app sets it by the phone's memory (3 for 4 GB, 5 for 6
-GB, 8 for 8 GB and more).
+Log: `[process] SUSPENDED: ended <name> (suspended for n s), m kept`.
 
 **Why PSM is not left to do it** [static]: the memory monitor of PsmServiceExtHost (RmpMemoryMonitor...) looks only at the amount
 of memory, which it gets from the partition information (NtManagePartition class 0) and an event HighCommitCondition
@@ -509,8 +533,9 @@ of memory, which it gets from the partition information (NtManagePartition class
 were last used, and it also has a path that restarts the phone. `MaxResidentCCTApplications`, the only count in the registry, is
 read in, but no place was found that uses it. To make it act by the number of processes, one would have to give it false memory
 figures.
-When memory is really short, this path is the suitable one: turn the phone's MemAvailable truthfully into those events and let
-Windows choose. That has not been done yet: the kernel now creates these events but never signals them.
+When memory is really short, this path would be the one of Windows itself: turn the phone's MemAvailable truthfully into those
+events and let Windows choose. That has not been done yet: the kernel chooses itself, as said above, and creates these events but
+never signals them.
 The path that "restarts the phone" (RmpMemoryMonitorRebootIfAble) does not in fact restart the phone: it makes the critical
 process that it is in, svchost -k DcomLaunch, end with fastfail, and the session therefore starts anew. To get there several
 conditions have to hold at the same time: the commit charge has reached the "critical" level; **there is no app left that could be
@@ -562,8 +587,9 @@ Start remain, dwm.exe 60 → 62 MB. To look into it use `POCKETNT_TEXTURESTATS=1
 alive and only loses its device, that surface stays until the program ends.
 
 Test `budget`: the order of ending, a job with two processes, one with a background task, one just resumed, the ones in excess,
-the last place, refusal, references given back after a refusal, a stand-in ended, only two suspended apps kept; tasks are refused
-first, other starts wait until there is a place, idle helper processes are ended.
+the last place, refusal, references given back after a refusal, a stand-in ended, only two suspended apps kept; little memory, with
+made-up numbers: when it begins, the pause, the end of it, who stays; tasks are refused first, other starts wait until there is a
+place, idle helper processes are ended.
 
 A process that is ended by a signal cannot write to the log itself; the host (or zygote) writes the line
 `ended by signal N without a word` when it reaps it. The kernel's own threads no longer block the signals that stand for errors,
@@ -1024,7 +1050,8 @@ All are environment variables or command-line options and **off by default**; on
 | `POCKETNT_CHECKCALLS=1` | Compare before and after every system call whether the kernel has damaged the callee-saved registers, or the registers that the callers up to eight levels above have saved on the stack (`src/callcheck.cpp`, see 04-arm32.md); very slow |
 | `POCKETNT_JOURNAL_LIMIT=bytes` | Only for the test `full`: treat the disk as full once the registry journal has this length |
 | `POCKETNT_SOUND=file` | Only for tests: the host of the session takes the played sound away at the speed of a speaker and writes it to this file (16 bit, stereo, 48000 Hz, no file header). With neither this switch nor the app, the plug-in takes it away itself by the clock; nobody hears it, and programs play as usual |
-| `POCKETNT_SUSPENDED=count` | Not for debugging, set by the app: section 5, how many suspended apps are kept at most; not set or 0 keeps them all |
+| `POCKETNT_SUSPENDED=count` | Not for debugging, set by the app: section 5, how many suspended apps are kept at most; not set or 0 keeps them all until the phone is short of memory |
+| `POCKETNT_MEMINFO=file` | Only for the test `budget`: read this file in place of `/proc/meminfo` |
 | `POCKETNT_PROCESSES=count`, `POCKETNT_CANARY=PID,PID` | Not for debugging, set by the app: the process budget of section 5, default 28, 0 for no limit; the processes that the app starts first and leaves for Android to end first |
 | `POCKETNT_SIGNED=file` | Use another list of protected processes, see 01-image.md |
 | `POCKETNT_SCREEN`, `_SCREEN_SIZE`, `_INPUT`, `_GPU`, `_WATCH`, `_APISET` | For graphics: screenshots, size, input file, graphics card, pixel tracking, API set redirection |
