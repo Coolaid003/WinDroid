@@ -130,6 +130,7 @@
     <string name="unpin_screen">Unpin WinDroid</string>
     <string name="pin_hint">Keep WinDroid on screen to avoid leaving it by accident. Confirm in Android. To unpin, come back to Settings → System.</string>
     <string name="pinned_hint">WinDroid is pinned. You can also use the Android unpin gesture. You may need to unlock your phone.</string>
+    <string name="pinned_no_settings">Unpin WinDroid first: Android opens no settings while it is pinned.</string>
     <string name="pinning_unavailable">Android could not change screen pinning.</string>
     <string name="settings_graphics">Graphics</string>
     <string name="switch_on">On</string>

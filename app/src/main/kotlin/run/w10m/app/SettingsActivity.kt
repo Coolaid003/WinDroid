@@ -111,6 +111,14 @@ class SettingsActivity : Activity() {
         }
     }
 
+    /** Android tells nobody that the user has unpinned the app with its gesture, and the page keeps the focus then. */
+    private val refreshPinning = object : Runnable {
+        override fun run() {
+            if (page == Page.SYSTEM) showPinning()
+            main.postDelayed(this, 1000)
+        }
+    }
+
     private fun epx(n: Int) = look.epx(n)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -167,6 +175,7 @@ class SettingsActivity : Activity() {
         session.watch(onSession)
         showPortalState()
         if (page == Page.LOGS) main.post(refreshLog)
+        main.post(refreshPinning)
     }
 
     override fun onPause() {
@@ -175,6 +184,7 @@ class SettingsActivity : Activity() {
         updater.settingsInFront = false
         updater.onActivityPaused(this)
         main.removeCallbacks(refreshLog)
+        main.removeCallbacks(refreshPinning)
         if (intent.getBooleanExtra(FROM_WINDOWS, false) && (session.state == Session.State.Off || session.state == Session.State.Closing)) session.stayOff = true
         super.onPause()
     }
@@ -305,12 +315,6 @@ class SettingsActivity : Activity() {
         pin.setText(if (pinned) R.string.unpin_screen else R.string.pin_screen)
         pinHint.setText(if (pinned) R.string.pinned_hint else R.string.pin_hint)
         pin.setOnClickListener { changePinning(mode) }
-    }
-
-    override fun onWindowFocusChanged(hasFocus: Boolean) {
-        super.onWindowFocusChanged(hasFocus)
-        // The user may have unpinned via a system gesture.
-        if (hasFocus && ::pin.isInitialized) showPinning()
     }
 
     private fun changePinning(mode: Int) {
@@ -898,4 +902,14 @@ class SettingsActivity : Activity() {
         /** The number of the question for a file. */
         private const val PACK = 1
     }
+}
+
+/**
+ * Whether Android opens none of its settings now, as the app is pinned; the user is told then. startActivity does not say so: the page
+ * closes itself at once, and a panel, which has a task of its own, does not come at all.
+ */
+internal fun Activity.settingsBarred(): Boolean {
+    if (getSystemService(ActivityManager::class.java).lockTaskModeState != ActivityManager.LOCK_TASK_MODE_PINNED) return false
+    Toast.makeText(this, R.string.pinned_no_settings, Toast.LENGTH_LONG).show()
+    return true
 }
