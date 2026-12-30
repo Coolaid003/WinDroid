@@ -233,12 +233,12 @@ one() {
                        /^--- [0-9]+ running/ {$2 -= chance} {print}' ;;
         # A new process has the system's search path in front of the user's, also the first after a start.
         path) run 20 --system 'C:\Windows\System32\cmd.exe' /c 'echo %PATH%' ;;
-        # Display refresh rate: default 60 Hz, configured 120 Hz, and invalid values falling back to 60 Hz.
+        # The display's refresh rate: 60 if nothing is said, 90 and 120, and 60 again for what is no rate from 30 to 240.
         refresh) run 20 'C:\t\refresh.exe'
-                 VARS="POCKETNT_REFRESH_RATE=120" run 20 'C:\t\refresh.exe'
-                 VARS="POCKETNT_REFRESH_RATE=20" run 20 'C:\t\refresh.exe'
-                 VARS="POCKETNT_REFRESH_RATE=999" run 20 'C:\t\refresh.exe'
-                 VARS="POCKETNT_REFRESH_RATE=abc" run 20 'C:\t\refresh.exe' ;;
+                 for hz in 90 120 20 999 abc 120abc; do
+                     echo "--- $hz"
+                     VARS="POCKETNT_REFRESH_RATE=$hz" run 20 'C:\t\refresh.exe'
+                 done ;;
         hive) for which in "" again 3 4 5; do run 20 'C:\t\hive.exe' $which; done ;;
         # In three sessions, one after the other: what a new process has from the index is what the whole journal says.
         index) for n in 1 2 3; do
