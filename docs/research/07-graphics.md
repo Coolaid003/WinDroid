@@ -976,6 +976,12 @@ forced sample counts, `msad4`, and NV12 (a camera's pictures) as two images. It 
 **After an app update Windows stayed black** although it ran: the page of the old installation reported that nobody looks at the screen
 *after* the new page had appeared. Only the page that is there now may say so (`Session.page`).
 [measured: three installations over the running app]
+In the virtual machine an update can also leave the old Windows running beside the new one, which then stays at the logo and may
+damage the registry's journal. The app ends such processes before each start, but knew them only by their folder, and an update changes that; now
+it knows them by name, too (`Windows.endStrays`). Seen only with the `wrap` property that these tests set, never on the Pixel. [measured]
+
+**The virtual machine ended once** while Word was open, with a GPU timeout on the Mac's side (`kIOGPUCommandBufferCallbackErrorTimeout`). It did not in the
+five rounds after that. The cause is not known; section 13.19 has the same of older builds.
 
 **Still so:** deleting some 40 photos at once in File Explorer made Windows stand still for about a minute on the Pixel, with three
 processes busy and the clock going on. Not compared with WARP or an older version.

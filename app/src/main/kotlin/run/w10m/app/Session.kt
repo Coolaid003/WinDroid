@@ -43,6 +43,8 @@ class Session private constructor(private val context: Context) : Link.Listener 
     fun targetRefreshRate(): Int = windows.effectiveRefreshRate(displayMaxRefreshRate)
     var state: State = State.Off
         private set
+    /** The page that has set what is called here. */
+    var page: Any? = null
     var onState: (State) -> Unit = {}
     /** The user has chosen others in Windows. */
     var onNewColors: () -> Unit = {}

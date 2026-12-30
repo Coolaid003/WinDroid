@@ -1106,13 +1106,17 @@ class Windows(private val context: Context) {
             if (pid == self) continue
             // Other users' processes cannot be read.
             val program = runCatching { Os.readlink("$p/exe") }.getOrNull() ?: continue
-            if (File(program).parentFile == libraries) android.os.Process.killProcess(pid)
+            // By its name too: what an update of the app left running has the folder from before, which is deleted.
+            val file = File(program.removeSuffix(" (deleted)"))
+            if (file.parentFile == libraries || file.name in KERNEL) android.os.Process.killProcess(pid)
         }
     }
 
     companion object {
         /** The asset, and the copy. */
         private const val PACK = "windows.w10p"
+        /** The programs of the kernel, as they are in the APK. */
+        private val KERNEL = setOf("libpocketnt.so", "libpntgpu.so")
         private const val OVERLAY_DIR = "overlay"
         private const val OVERLAY_MANIFEST = "overlay-manifest.tsv"
         private const val OVERLAY_MANIFEST_SHA256 = "overlay-manifest.sha256"
