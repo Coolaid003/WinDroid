@@ -240,15 +240,26 @@ bool is_aot_fresh_fast(const std::string& host_path, int src_fd, u32 image_size,
            validate_header(hdr, file_bytes, origin, abi_hash, true);
 }
 
-bool has_valid_other_base_aot(const std::string& path, const FileOrigin& origin, u64 abi_hash) {
+bool has_valid_other_base_aot(const std::string& path, const std::string& host_path, const FileOrigin& origin, u64 abi_hash) {
     AotFileHeader hdr{};
     size_t file_bytes = 0;
     if (!read_aot_header(path, hdr, file_bytes)) return false;
     if (std::memcmp(hdr.magic, kAotMagic, sizeof kAotMagic) != 0 || hdr.version != kAotVersion) return false;
     if (hdr.abi_hash != abi_hash || hdr.block_count == 0 || hdr.image_base == origin.image_base) return false;
-    return hdr.device == origin.device && hdr.inode == origin.inode && hdr.file_size == origin.file_size &&
-           hdr.ctime_sec == origin.ctime_sec && hdr.ctime_nsec == origin.ctime_nsec &&
-           hdr.image_size == origin.image_size;
+    if (hdr.device != origin.device || hdr.inode != origin.inode || hdr.file_size != origin.file_size ||
+        hdr.ctime_sec != origin.ctime_sec || hdr.ctime_nsec != origin.ctime_nsec ||
+        hdr.image_size != origin.image_size)
+        return false;
+    // If the canonical shared-image base changed (e.g. a refreshed c.images/ entry), the on-disk .aot at an older
+    // base is stale and should be overwritten rather than preserved.
+    int src_fd = ::open(host_path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (src_fd >= 0) {
+        u64 shared_base = 0;
+        const bool has_shared = peek_shared_base_32(host_path, src_fd, shared_base);
+        ::close(src_fd);
+        if (has_shared && hdr.image_base != shared_base) return false;
+    }
+    return true;
 }
 
 bool decode_record_view(const u8* map_base, size_t map_size, u32 offset, u32 size, Dynarmic::A32::AotBlockView& out) {
@@ -524,7 +535,7 @@ void persist_batch(std::vector<Dynarmic::A32::AotBlock>&& batch) {
         // Skip runtime rewrites for large pre-compiled .aot files (> 4 MiB) or relocated modules whose canonical
         // fixed-base .aot file already exists on disk (prevents clobbering fixed-base caches).
         if (m->map_size > (4u << 20)) continue;
-        if (!m->map_base && has_valid_other_base_aot(m->aot_path, m->origin, abi)) continue;
+        if (!m->map_base && has_valid_other_base_aot(m->aot_path, m->host_path, m->origin, abi)) continue;
         size_t total_blks = 0, total_bytes = 0;
         if (merge_and_save_aot_file(*m, abi, std::move(list), &total_blks, &total_bytes)) {
             const auto slash = m->host_path.find_last_of('/');
