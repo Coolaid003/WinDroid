@@ -35,6 +35,7 @@
 #include "apiset.hpp"
 #include "syscall.hpp"
 #include "vm.hpp"
+#include "wow/aot.hpp"
 #include "wow/wow.hpp"
 #include "nt/sound.hpp"
 
@@ -671,6 +672,7 @@ static void install_inherited(const BootSpec& spec) {
     u64 eb = 0;
     s = map_image(exe, eb);
     if (!nt_success(s)) fatal("cannot map %s (0x%x)", narrow(image_dos).c_str(), s);
+    if (wow::active()) wow::aot_module_mapped(*exe, eb);
     proc.image_base = eb;
     proc.image_path = dos_to_nt(image_dos);
     prepare_accounts(proc.image_path);

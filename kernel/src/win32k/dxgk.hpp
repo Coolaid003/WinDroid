@@ -40,6 +40,7 @@ struct SharedThing {
     };
     bool restricted = false;
     svector<Allowed> allowed;
+    i32 made_by = 0;            // a texture's process, by its number at the host
     ke::Cell* maker = nullptr;  // with a reference: who may change the list,
     u32 maker_device = 0;       // and by which device
     ke::Cell *mutex = nullptr, *fence = nullptr;  // of a texture: what is behind the same NT handle, with a reference
@@ -51,10 +52,20 @@ struct Shared : pn::Object {
 std::shared_ptr<Shared> share(SharedThing* t);  // takes it over
 SharedThing* new_texture(u64 runtime, u32 runtime_size, u64 driver, u32 driver_size);
 u64 add_part(SharedThing& t, u64 size, u64 data, u32 data_size);  // where its memory is; 0: there is none left
+void seen_outside(const SharedThing& t);                          // another process can have the texture from now on
 u32 name_globally(const Shared& s);                               // gives it a global handle
 std::shared_ptr<Shared> by_global(u32 h, SharedThing::Kind kind);  // null: there is none of that kind
 void restrict_to_maker(SharedThing& t, u32 device);
 u32 open_mutex(const std::shared_ptr<Shared>& of, u64 data, u32 data_size);  // a handle for this process
+
+// Commands of WARP that draw into a shared texture, from when they come to when they are done (SharedTail in
+// driver/common/protocol.hpp).
+struct Drawing {
+    explicit Drawing(std::shared_ptr<Object> allocation);
+    Drawing(const Drawing&) = delete;
+    ~Drawing();
+    std::shared_ptr<Object> into;
+};
 
 // What a context has to do, in order.
 struct Work {
@@ -66,6 +77,7 @@ struct Work {
     u32 releases = 0;                  // of that event when the commands came: a set and a reset at once count too
     u64 start = 0;                     // Commands of the later driver model: where values[0] is written when it is their turn
     bool started = false;
+    std::vector<std::shared_ptr<Drawing>> drawing;
     std::vector<u8> token;  // Present: what the window manager gets now that the frame is drawn
 };
 
@@ -85,6 +97,8 @@ struct Object {
     i32 priority = 0, priority_inside = 0;  // of a context, among all and among those of its process
     std::vector<u32> parts;  // of a resource: its allocations
     u32 device = 0;          // of a resource or an allocation: goes with it
+    std::vector<std::weak_ptr<Object>> drawn;  // of a context: the shared allocations that its commands draw into, under g_mu
+    bool by_gpu = false;  // of a device or a context: our driver draws for it (driver/umd), and its commands do not come here
     std::shared_ptr<Shared> shared;  // where the memory or the value is, if other processes may use it too
     ~Object();
 };
@@ -99,8 +113,8 @@ bool is_adapter(u32 h);  // whether this names one
 // Puts work behind what the context already has to do.
 void give(const std::shared_ptr<Object>& context, Work w);
 // Until the context has nothing to do. What is not drawn to its end is never shown: if the process ends meanwhile, the
-// calling thread stays here.
-void wait_until_finished(const std::shared_ptr<Object>& context);
+// calling thread stays here. False: it still had after `most` seconds, if that is not 0.
+bool wait_until_finished(const std::shared_ptr<Object>& context, int most = 0);
 void signal(const std::shared_ptr<Object>& fence, u64 value);
 // For win32kbase.sys, which has a shared fence by its address: raises it now, or when the context has done its work.
 void signal_shared(ke::Cell* fence, u64 value, u32 context);

@@ -12,6 +12,7 @@
 #include <optional>
 
 #include "dynarmic/frontend/A32/translate/translate_callbacks.h"
+#include "dynarmic/interface/A32/aot.h"
 #include "dynarmic/interface/A32/arch_version.h"
 #include "dynarmic/interface/optimization_flags.h"
 
@@ -117,6 +118,9 @@ struct UserCallbacks : public TranslateCallbacks {
     virtual std::uint64_t GetTicksRemaining() = 0;
     // How many ticks should this instruction take to execute?
     std::uint64_t GetTicksForCode(bool /*is_thumb*/, VAddr /*vaddr*/, std::uint32_t /*instruction*/) override { return 1; }
+
+    // PocketNT: on-demand lookup of a pre-compiled ARM64 block in an mmap'd .aot cache.
+    virtual bool LookupAotBlock(std::uint64_t /*location*/, AotBlockView& /*out*/) { return false; }
 };
 
 struct UserConfig {
@@ -246,6 +250,11 @@ struct UserConfig {
     // Minimum size is about 8MiB. Maximum size is about 128MiB (arm64 host) or 2GiB (x64 host).
     // Maximum size is limited by the maximum length of a x86_64 / arm64 jump.
     size_t code_cache_size = 128 * 1024 * 1024;  // bytes
+
+    /// PocketNT: inline Windows ARM32 CP15 operations (TPIDRURW via A32JitState, TPIDRURO=0,
+    /// PMCCNTR via CNTVCT_EL0, ARMv6/7 barriers via DMB ISH) so emitted blocks are position-independent
+    /// and eligible for persistent AOT caching.
+    bool inline_windows_cp15 = false;
 
     /// Internal use only
     bool very_verbose_debugging_output = false;

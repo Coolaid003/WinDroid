@@ -8,14 +8,17 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
+import android.view.Display
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.Surface
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -24,6 +27,7 @@ import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedDispatcher
 
@@ -40,7 +44,10 @@ class MainActivity : Activity() {
     private lateinit var dark: Look
     private lateinit var guide: Guide
     private lateinit var menu: ImageView
+    private lateinit var fpsBadge: TextView
     private lateinit var look: Look
+    @Volatile private var hudFrames = 0
+    @Volatile private var hudSinceNs = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -63,9 +70,15 @@ class MainActivity : Activity() {
         pages()
         window.insetsController?.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
 
-        screen.onSeen = session::seen
+        screen.onSeen = { yes ->
+            if (yes) applyDisplayRefreshRate()
+            session.seen(yes)
+        }
         screen.onTouch = { ms, fingers -> session.link?.touch(ms, fingers) }
-        session.onNewFrame = screen::show
+        session.onNewFrame = { f, part ->
+            screen.show(f, part)
+            if (session.windows.showFps) countHudFrame()
+        }
         session.frame?.let { screen.show(it) }
         session.onState = ::show
         session.onNewColors = { show(session.state) }
@@ -80,6 +93,8 @@ class MainActivity : Activity() {
         }
         session.camera.onAsk = ::askForCamera
         session.wifi.onAsk = ::askForNames
+        applyDisplayRefreshRate()
+        updateFpsHud()
         show(session.state)
 
         // For apps that target 36 Android 16 calls nothing else.
@@ -98,11 +113,23 @@ class MainActivity : Activity() {
         black = Panel(this, dark, session, ::pick) { settings(SettingsActivity.LOGS) }
         guide = Guide(this, look, session.windows.limit, start = { session.start() }, despite = { session.startDespite() })
         menu = look.iconButton(R.drawable.ic_settings, R.string.menu) { settings(null) }
+        fpsBadge = TextView(this).apply {
+            typeface = Typeface.MONOSPACE
+            textSize = 11f
+            setTextColor(0xFF4ADE80.toInt())
+            setBackgroundColor(0x88000000.toInt())
+            val px = look.epx(8)
+            val py = look.epx(4)
+            setPadding(px, py, px, py)
+            visibility = View.GONE
+        }
         for (p in listOf(panel, black)) root.addView(p.apply { visibility = View.GONE }, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         root.addView(guide, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        root.addView(fpsBadge, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.START))
         root.addView(menu, FrameLayout.LayoutParams(look.epx(48), look.epx(48), Gravity.TOP or Gravity.END))
         root.requestApplyInsets()
         Look.bars(this)
+        updateFpsHud()
     }
 
     private fun settings(page: String?) =
@@ -118,7 +145,9 @@ class MainActivity : Activity() {
         val free = (root.height - screen.height) / 2
         val beside = free >= look.epx(40)
         // Below the camera, if that is in the corner's height and there is room.
-        menu.translationY = (if (!windows) bars else if (beside) maxOf((free - look.epx(48)) / 2, minOf(bars, free - look.epx(48))) else 0).toFloat()
+        val menuY = (if (!windows) bars else if (beside) maxOf((free - look.epx(48)) / 2, minOf(bars, free - look.epx(48))) else 0).toFloat()
+        menu.translationY = menuY
+        fpsBadge.translationY = menuY
         // It is white on black there, whatever Windows' colours are: what is beside Windows' screen is black.
         menu.imageTintList = ColorStateList.valueOf(if (!windows) on.fore else if (beside) 0xBFFFFFFF.toInt() else Color.WHITE)
         menu.background = look.pressed(ColorDrawable(if (windows && !beside) 0x66000000 else 0), if (windows) 0x33FFFFFF else on.part(0.2f))
@@ -136,10 +165,67 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         resumed = true
+        applyDisplayRefreshRate()
+        updateFpsHud()
         guide.look()
         askForCamera()
         askForNames()
         updater.onActivityResumed(this)
+    }
+
+    private fun updateFpsHud() {
+        if (!::fpsBadge.isInitialized) return
+        val show = session.windows.showFps && session.state == Session.State.Running
+        if (show) {
+            fpsBadge.visibility = View.VISIBLE
+            if (fpsBadge.text.isEmpty()) fpsBadge.text = "${session.targetRefreshRate()} Hz"
+        } else {
+            fpsBadge.visibility = View.GONE
+        }
+    }
+
+    private fun countHudFrame() {
+        val now = System.nanoTime()
+        if (hudSinceNs == 0L) {
+            hudSinceNs = now
+            hudFrames = 1
+            return
+        }
+        val n = ++hudFrames
+        val elapsed = now - hudSinceNs
+        if (elapsed >= 1_000_000_000L) {
+            val fps = n * 1e9 / elapsed
+            hudSinceNs = now
+            hudFrames = 0
+            val text = "%.1f FPS · %dHz".format(java.util.Locale.ROOT, fps, session.targetRefreshRate())
+            runOnUiThread { if (!isDestroyed && ::fpsBadge.isInitialized && session.windows.showFps) fpsBadge.text = text }
+        }
+    }
+
+    /** Detects the display's max refresh rate and requests the matching high-refresh display mode & Surface rate. */
+    private fun applyDisplayRefreshRate() {
+        val d: Display = display ?: return
+        val current = d.mode ?: return
+        val sameSize = d.supportedModes.filter {
+            it.physicalWidth == current.physicalWidth && it.physicalHeight == current.physicalHeight
+        }.ifEmpty { listOf(current) }
+        val maxHz = sameSize.maxOf { kotlin.math.round(it.refreshRate).toInt() }.coerceIn(30, 240)
+        session.displayMaxRefreshRate = maxHz
+        val targetHz = session.targetRefreshRate()
+        val chosen = sameSize.minByOrNull { kotlin.math.abs(it.refreshRate - targetHz) } ?: current
+        if (window.attributes.preferredDisplayModeId != chosen.modeId) {
+            window.attributes = window.attributes.apply { preferredDisplayModeId = chosen.modeId }
+        }
+        val surface = screen.holder.surface
+        if (surface != null && surface.isValid) {
+            runCatching {
+                surface.setFrameRate(
+                    targetHz.toFloat(),
+                    Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                    Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS,
+                )
+            }
+        }
     }
 
     /** A question for a permission is on the screen: the camera's, or that for the names of Wi-Fi networks. */
@@ -259,6 +345,7 @@ class MainActivity : Activity() {
         // Windows has the whole screen; the time and the battery stay to be seen for who waits for a download.
         window.insetsController?.apply { if (windows) hide(WindowInsets.Type.systemBars()) else show(WindowInsets.Type.systemBars()) }
         placeMenu()
+        updateFpsHud()
         if (s is Session.State.Unpacking) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 

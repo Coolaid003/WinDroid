@@ -2,6 +2,18 @@
 
 Versions before 0.7.3 were never published; they are listed so that the numbers make sense.
 
+## 0.7.9
+
+- **Microsoft Edge is back**: Windows' own browser opens web pages and is the default for links, `.htm` and `.pdf`.
+- **File transfer between Windows and Android**: in Settings, by a long press on the icon, or from a PC's browser (Web Device Portal,
+  port 8080, off until you turn it on).
+- **Install Windows apps from Android**: `.appx`, `.msix`, their bundles, `.xap`, `.cer` and `.zip`; open or share the file.
+- **New performance settings**: draw apps with the GPU, choose the refresh rate, show the frame rate, and compile 32-bit apps ahead so
+  that they start faster. Compiling ahead is off at first: it takes minutes and up to 15 GB of storage.
+- **Fixes for Android 12 and the update dialog**: Windows starts on Android 12 with Linux 4.14, and the notes in the dialog are short,
+  so its buttons stay on the screen.
+- 32-bit XNA games no longer crash or stay black, and textures shared between programs show every change.
+
 ## 0.7.8
 
 - **The app's own pages look and work like Windows 10 Mobile's Settings**: a list of pages with the back and Start buttons at the bottom, the same switches, buttons, dialogs, dots and page changes, for Settings, the download, "Windows is off", errors, and the page about Android's process limit. They are light or dark and in the accent colour as chosen in Windows (Settings > Personalization), and follow a change there at once. The fonts are Windows' own, read from its installed drive; before that they are Android's.

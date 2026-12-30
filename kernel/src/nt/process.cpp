@@ -378,14 +378,20 @@ NTSYS(NtSetInformationProcess) {
             if (*gp<u32>(in) & ~1u) return st::INVALID_PARAMETER;
             kept.strict_handles = *gp<u32>(in);
             return st::SUCCESS;
-        case 0x3E:  // ProcessMemoryExhaustion: {Version, Reserved, Type, Value} (16 bytes).
+        case 0x3E:  // ProcessMemoryExhaustion: {Version, Reserved, Type, Value} (16 bytes native, 12 bytes WOW64).
                     // HxTsr.exe (Outlook Mail & Calendar IPC server) enables commit-limit fail-fast on startup and
                     // __fastfail(7)s if rejected.
-            return sized(16) ? st::SUCCESS : st::INFO_LENGTH_MISMATCH;
+            return len == 12 || len == 16 ? st::SUCCESS : st::INFO_LENGTH_MISMATCH;
+        case 0x46:  // ProcessInPrivate (0 bytes): marks a broker/content process private; browser_broker.exe sets it on startup.
+            return sized(0) ? st::SUCCESS : st::INFO_LENGTH_MISMATCH;
         case 0x47:  // ProcessRaiseUMExceptionOnInvalidHandleClose: CloseHandle switches it off, and it never is on
             if (!sized(4)) return st::INFO_LENGTH_MISMATCH;
             if (*gp<u32>(in)) break;
             return st::SUCCESS;
+        case 0x4D:  // ProcessActivityThrottleState (4 bytes) and
+        case 0x4E:  // ProcessActivityThrottlePolicy (12 bytes): set via SetProcessInformation by MicrosoftEdgeCP.exe;
+                    // rejecting either causes the Edge content process to fail-fast (0xc0000602 / 0x80070057).
+            return sized(cls == 0x4D ? 4 : 12) ? st::SUCCESS : st::INFO_LENGTH_MISMATCH;
         case 0x52:  // ProcessEnergyTrackingState: the name under which a svchost's use of the battery is reported. Nobody
                     // measures it, and nothing else reads the name.
             return len < 8 ? st::INFO_LENGTH_MISMATCH : st::SUCCESS;

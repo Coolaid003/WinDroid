@@ -1076,6 +1076,7 @@ void exit_process(u32 status) {
         wake_waiters();
     }
     PN_INFO("[process] exit status 0x%x", status);
+    if (wow::active()) wow::flush_aot();
     if (wow::active() && g_verbose >= 1) wow::log_engine();
     dcomp::process_exit();
     win32k::process_gone(static_cast<u32>(getpid()) * 8);

@@ -55,12 +55,12 @@ calls from inside the app's sandbox.
 | Area | State |
 | --- | --- |
 | **System** | Services, accounts, `lsass`, COM and RPC, the setup wizard, Microsoft's own shell with Start, the app list, the task switcher and the touch keyboard, in English and Simplified Chinese |
-| **Built-in & Store apps** | Most preinstalled Windows and Microsoft Store apps open and run natively: Settings, File Explorer, Storage, Cortana, Alarms & Clock, Calculator, Photos, Word, Excel, PowerPoint, OneNote, Outlook Mail & Calendar, Groove Music, Movies & TV, Maps, Messaging, People, Phone (virtual no-SIM line), Voice Recorder, Wallet, Xbox, View 3D Preview, Tips, Skype, Weather, News, Money, Store and more. Preinstalled stub apps are automatically upgraded to their full offline bundles on first setup |
+| **Built-in & Store apps** | Native **Microsoft Edge** plus most preinstalled Windows and Microsoft Store apps open and run natively: Settings, File Explorer, Storage, Cortana, Alarms & Clock, Calculator, Photos, Word, Excel, PowerPoint, OneNote, Outlook Mail & Calendar, Groove Music, Movies & TV, Maps, Messaging, People, Phone (virtual no-SIM line), Voice Recorder, Wallet, Xbox, View 3D Preview, Tips, Skype, Weather, News, Money, Store and more. Preinstalled stub apps are automatically upgraded to their full offline bundles on first setup |
 | **Apps of this project** | Calculator+, Photos+, Notes+, Clock+, Camera+ and Browser+: lightweight native ARM64 companion apps in [`apps/`](apps) |
-| **Your own apps** | Packages (`.appx`) for ARM64 and ARM32, installed in File Explorer after turning on Windows' developer mode |
+| **Your own apps** | Install `.appx`, `.appxbundle`, `.msix`, `.msixbundle`, `.xap`, `.cer`, and `.zip` packages for ARM64, ARM32, or Neutral — including **unsigned** and **debug-signed** builds — by tapping the file in Android, via **Menu → Install Windows App**, via the built-in **Web Device Portal**, or in Windows File Explorer |
 | **ARM32 programs** | Run with instruction translation ([dynarmic](kernel/third_party/dynarmic)), the only case where code is translated |
 | **Graphics** | Microsoft's compositor and Direct3D on its software renderer (WARP); Start can be drawn by the phone's GPU through Vulkan, off by default |
-| **Phone** | Touch, keys, network, sound, camera, battery, time zone; the folders of Windows appear in Android's Files app |
+| **Phone & files** | Touch, keys, network, sound, camera, battery, time zone; easy two-way Android ↔ Windows file transfer via **Menu → File Transfer**, Android's Share menu, Android's Files app, or the built-in **Web Device Portal** (`http://<ip>:8080`) |
 | **Image & updates** | The image is downloaded automatically, or imported from a local `.w10p` file; updates keep files and settings |
 | **Life cycle** | Runs on in the background, shuts down cleanly from its notification |
 
@@ -117,6 +117,12 @@ Windows 10 Mobile and Android phones share the arm64 architecture, so only the k
 
 Swipe and tap as on any phone. Back, Start and Search are at the bottom of the screen; a long press on Back shows the open apps.
 *Turn off* in Android's notification shuts Windows down.
+
+### Transferring files & installing Windows apps
+
+- **Two-way File Transfer**: Tap **Menu → File Transfer** (or long-press the WinDroid launcher icon) to browse Windows' `Downloads`, `Documents`, `Pictures`, `Videos`, `Music`, or `C:\`, import files/folders from Android, export Windows files to Android `Downloads/WinDroid/`, or share them to any Android app. You can also use Android's **Share** sheet on any file to send it directly to Windows, or browse WinDroid in Android's system Files app.
+- **Installing Apps (`.appx`, `.appxbundle`, `.msix`, `.msixbundle`, `.xap`, `.cer`, `.zip`)**: Tap any package file in Android (or share it to WinDroid), or open **Menu → Install Windows App**. WinDroid automatically handles signed, debug-signed, and unsigned packages (via Developer Mode registration), clamps newer `MinVersion` values to `10.0.15254.0`, extracts dependencies/certificates from `.zip` releases, and supports XAP packages.
+- **Web Device Portal**: Turn on **Web Device Portal** in **Menu** or **File Transfer** to upload/download files and install Windows apps from a PC browser (`http://<phone-ip>:8080`) or from native Microsoft Edge inside Windows (`http://127.0.0.1:8080`).
 
 ## Safety
 

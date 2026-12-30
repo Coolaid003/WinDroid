@@ -110,6 +110,11 @@ NTSTATUS read_image_info(int fd, ImageInfo& out);
 void images_init(const std::string& root, bool tidy);
 // Maps an image section. base is in-out (0 = preferred base, then anywhere).
 NTSTATUS map_image(const std::shared_ptr<Section>& sec, u64& base);
+// Ensures a pre-relocated shared image exists in c.images for an ARM32 module and reads its laid-out bytes
+// + fixed 32-bit base address without touching AddressSpace (safe for multi-threaded offline --aot).
+bool read_shared_image_32(const Section& sec, u64& base_out, std::vector<u8>& bytes_out);
+// Fast O(1) header-only check of an existing c.images entry's fixed 32-bit base without reading the image body.
+bool peek_shared_base_32(const std::string& host_path, int src_fd, u64& base_out);
 SectionImageInformation image_information(const ImageInfo& img);
 
 u64 pe_export(u64 base, const char* name);

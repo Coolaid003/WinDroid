@@ -56,9 +56,106 @@
             android:screenOrientation="portrait"
             android:theme="@style/Settings"
             android:taskAffinity="${applicationId}.settings" />
+        <activity
+            android:name=".FilesActivity"
+            android:exported="false"
+            android:label="@string/files_title"
+            android:screenOrientation="portrait"
+            android:theme="@style/Settings"
+            android:taskAffinity="${applicationId}.files" />
+        <activity
+            android:name=".InstallActivity"
+            android:exported="true"
+            android:label="@string/installer_intent_label"
+            android:screenOrientation="portrait"
+            android:theme="@style/Settings"
+            android:taskAffinity="${applicationId}.install">
+            <!-- Open Windows app packages by MIME type from Android file managers / browsers. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/vnd.ms-appx" />
+                <data android:mimeType="application/vnd.ms-appx.bundle" />
+                <data android:mimeType="application/vnd.ms-msix" />
+                <data android:mimeType="application/vnd.ms-msix.bundle" />
+                <data android:mimeType="application/appx" />
+                <data android:mimeType="application/appxbundle" />
+                <data android:mimeType="application/msix" />
+                <data android:mimeType="application/msixbundle" />
+                <data android:mimeType="application/x-silverlight-app" />
+                <data android:mimeType="application/x-xap" />
+                <data android:mimeType="application/xap" />
+            </intent-filter>
+            <!-- Open Windows app packages by file extension when Android sends generic MIME type. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:mimeType="*/*" />
+                <data android:pathPattern=".*\\.appx" />
+                <data android:pathPattern=".*\\..*\\.appx" />
+                <data android:pathPattern=".*\\..*\\..*\\.appx" />
+                <data android:pathPattern=".*\\.APPX" />
+                <data android:pathPattern=".*\\.appxbundle" />
+                <data android:pathPattern=".*\\..*\\.appxbundle" />
+                <data android:pathPattern=".*\\..*\\..*\\.appxbundle" />
+                <data android:pathPattern=".*\\.APPXBUNDLE" />
+                <data android:pathPattern=".*\\.msix" />
+                <data android:pathPattern=".*\\..*\\.msix" />
+                <data android:pathPattern=".*\\..*\\..*\\.msix" />
+                <data android:pathPattern=".*\\.MSIX" />
+                <data android:pathPattern=".*\\.msixbundle" />
+                <data android:pathPattern=".*\\..*\\.msixbundle" />
+                <data android:pathPattern=".*\\..*\\..*\\.msixbundle" />
+                <data android:pathPattern=".*\\.MSIXBUNDLE" />
+                <data android:pathPattern=".*\\.xap" />
+                <data android:pathPattern=".*\\..*\\.xap" />
+                <data android:pathPattern=".*\\..*\\..*\\.xap" />
+                <data android:pathPattern=".*\\.XAP" />
+                <data android:pathPattern=".*\\.cer" />
+                <data android:pathPattern=".*\\..*\\.cer" />
+                <data android:pathPattern=".*\\.CER" />
+            </intent-filter>
+            <!-- Open Windows app packages when no MIME type is supplied on file:// URIs. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="file" />
+                <data android:scheme="content" />
+                <data android:host="*" />
+                <data android:pathPattern=".*\\.appx" />
+                <data android:pathPattern=".*\\.appxbundle" />
+                <data android:pathPattern=".*\\.msix" />
+                <data android:pathPattern=".*\\.msixbundle" />
+                <data android:pathPattern=".*\\.xap" />
+                <data android:pathPattern=".*\\.cer" />
+            </intent-filter>
+            <!-- Share any file or Windows package from any Android app directly to WinDroid. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
         <provider
             android:name=".UpdateFileProvider"
             android:authorities="${applicationId}.updates"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+        <provider
+            android:name=".WindowsFileProvider"
+            android:authorities="${applicationId}.share"
             android:exported="false"
             android:grantUriPermissions="true" />
         <provider

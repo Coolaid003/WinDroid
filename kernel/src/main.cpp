@@ -22,6 +22,7 @@
 #include "spawn.hpp"
 #include "vm.hpp"
 #include "win32k/session.hpp"
+#include "wow/aot.hpp"
 
 using namespace pn;
 
@@ -49,7 +50,8 @@ static void usage() {
                  "  POCKETNT_SCREEN_SIZE  WIDTHxHEIGHT of the display (default 1280x800)\n"
                  "  POCKETNT_INPUT        a FIFO or growing file of input lines (see win32k/input.cpp)\n"
                  "  POCKETNT_SESSION      set for programs that join a running session\n"
-                 "  POCKETNT_GPU          0: no GPU adapter, Direct3D is drawn by WARP\n"
+                 "  POCKETNT_GPU          0: no GPU adapter, Direct3D is drawn by WARP; 1: the GPU draws Start; for tests also\n"
+                 "                        a.exe,b.exe: these programs, or apps: every program (one more process for each)\n"
                  "  POCKETNT_PROCESSES    how many processes the session may have before suspended apps are ended\n"
                  "                        for a new one (default 28; 0: no limit, see budget.hpp)\n"
                  "  POCKETNT_SUSPENDED    how many suspended apps stay; of more, the one suspended longest is ended (default: all stay)\n"
@@ -71,6 +73,7 @@ int main(int argc, char** argv) {
     int console = -1;  // -1: when a std handle is a terminal
     bool child = false, as_system = false, host_drive = false;
     std::string session_socket;
+    std::string aot_target;
     std::vector<std::string> kernel_args;  // what every child kernel is started with
     for (; i < argc; ++i) {
         std::string a = argv[i];
@@ -89,6 +92,7 @@ int main(int argc, char** argv) {
             if (!add_drive(argv[++i])) usage();
         } else if (a == "--cwd" && i + 1 < argc) g_config.cwd = widen(argv[++i]);
         else if (a == "--session" && i + 1 < argc) session_socket = argv[++i];
+        else if (a == "--aot" && i + 1 < argc) aot_target = argv[++i];
         else if (a == "--acp" && i + 1 < argc) acp = std::strtoul(argv[++i], nullptr, 10);
         else if (a == "--log" && i + 1 < argc) log_open(argv[++i]);
         else if (a == "--system") as_system = true;
@@ -109,7 +113,7 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "pocketnt: --child without a parent\n");
             return 2;
         }
-    } else if (i >= argc && session_socket.empty()) {
+    } else if (i >= argc && session_socket.empty() && aot_target.empty()) {
         usage();
     }
     if (child || as_system) {
@@ -133,6 +137,9 @@ int main(int argc, char** argv) {
         char buf[4096];
         if (realpath(root.c_str(), buf)) root = buf;
     }
+    if (!aot_target.empty()) {
+        return wow::aot_precompile_cli(root, aot_target);
+    }
     if (!child) {
         // The root goes to children as an absolute path.
         for (size_t k = 0; k + 1 < kernel_args.size(); ++k)
@@ -150,6 +157,7 @@ int main(int argc, char** argv) {
     spawn_init(kernel_args);
     fs_init(root, host_drive);
     images_init(root, !child);
+    wow::aot_init(root);
     if (console != 0) {
         if (spec.child) {
             ConsoleState cs = spec.console_state();

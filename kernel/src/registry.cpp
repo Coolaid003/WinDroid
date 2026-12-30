@@ -1813,7 +1813,10 @@ static void mount_all() {
         };
         for (auto [k, v] : kDti) set_sz(dti, k, v);
     }
-
+    // 4. Remove the Windows Phone sideloaded/unsigned app count limit (MaxUnsignedApp).
+    RegNode* devreg = &machine;
+    for (const char16_t* k : {u"SOFTWARE", u"Microsoft", u"DeviceReg", u"Install"}) devreg = &ensure(*devreg, k, false);
+    set_dword(*devreg, u"MaxUnsignedApp", 0x7FFFFFFF);
 }
 
 // Whether two keys and all in them are the same. What differs is logged.

@@ -41,5 +41,7 @@ jobs:
         run: |
           git ls-files '*.sh' | xargs -n1 bash -n
           git ls-files '*.py' | xargs python3 -m py_compile
+      - name: The script of the pull request review
+        run: python3 .github/review/test_review.py
       - name: Nothing that must not be here
         run: scripts/check_tree.py

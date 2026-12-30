@@ -13,6 +13,8 @@
 
 namespace pn {
 
+void* map_exactly(u64 at, size_t size, int prot, int flags, int fd, off_t offset);
+
 struct MemInfo {  // MEMORY_BASIC_INFORMATION, 64-bit
     u64 BaseAddress;
     u64 AllocationBase;
