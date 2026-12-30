@@ -2,6 +2,7 @@ package run.w10m.app
 
 import android.app.ActivityManager
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
@@ -39,6 +40,7 @@ class Windows(private val context: Context) {
         UNPACK(R.string.unpacking, R.string.unpacking_hint),
         REPAIR(R.string.repairing, R.string.repairing_hint),
         UPDATE(R.string.updating, R.string.updating_hint),
+        COMPILE(R.string.compiling, R.string.compiling_hint),
     }
 
     /** What the user is asked for a pack of Windows' files for, where the app has none in it. */
@@ -57,6 +59,40 @@ class Windows(private val context: Context) {
     var gpu: Boolean
         get() = choices.getBoolean("gpu", false)
         set(on) = choices.edit().putBoolean("gpu", on).apply()
+
+    /** Also draw other Windows apps and DWM with the phone's GPU when [gpu] is enabled. */
+    var gpuAllApps: Boolean
+        get() = choices.getBoolean("gpu_all_apps", false)
+        set(on) = choices.edit().putBoolean("gpu_all_apps", on).apply()
+
+    /** Target display refresh rate in Hz; 0 means Auto (use the phone display's highest refresh rate). */
+    var refreshRate: Int
+        get() = choices.getInt("refresh_rate", 0)
+        set(hz) = choices.edit().putInt("refresh_rate", hz).apply()
+
+    /** Whether to show a live FPS overlay in the top-left corner. */
+    var showFps: Boolean
+        get() = choices.getBoolean("show_fps", false)
+        set(on) = choices.edit().putBoolean("show_fps", on).apply()
+
+    /** Whether to pass `-v` verbose logging to the kernel (off by default to reduce I/O overhead). */
+    var verboseLog: Boolean
+        get() = choices.getBoolean("verbose_log", false)
+        set(on) = choices.edit().putBoolean("verbose_log", on).apply()
+
+    /** Whether to automatically compile new or modified 32-bit libraries and apps on startup and in background. */
+    // Off unless chosen: 1696 of an image's 1799 modules took 13 GB and six and a half minutes in a virtual machine, all before
+    // Windows starts, and nothing looks at the free space. Without it a program's code is still kept as it is translated.
+    var autoCompileAot: Boolean
+        get() = choices.getBoolean("auto_compile_aot", false)
+        set(on) = choices.edit().putBoolean("auto_compile_aot", on).apply()
+
+    /** Resolved refresh rate for Windows and Android's Surface, clamped to a safe range. */
+    fun effectiveRefreshRate(displayMaxHz: Int): Int {
+        val maxHz = displayMaxHz.coerceIn(30, 240)
+        val chosen = refreshRate
+        return if (chosen in 30..240) minOf(chosen, maxHz) else maxHz
+    }
 
     /** Whether there is a choice: the driver is a file of ours on Windows' drive, and not every image has it. */
     fun gpuDriver(): Boolean = File(drive, "Windows/System32/pntd3d.dll").isFile
@@ -706,29 +742,156 @@ class Windows(private val context: Context) {
         return context.getString(R.string.pack_damaged)
     }
 
+    private val aotStampFile = File(files, ".aot-stamp")
+    private val aotLog = File(context.filesDir, "aot.log")
+    private val aotBgLog = File(context.filesDir, "aot-bg.log")
+
+    data class AotCacheInfo(val moduleCount: Int, val totalBytes: Long)
+
+    fun aotCacheInfo(): AotCacheInfo {
+        val dir = File(files, "c.aot")
+        if (!dir.isDirectory) return AotCacheInfo(0, 0L)
+        var count = 0
+        var total = 0L
+        for (f in dir.listFiles().orEmpty()) {
+            if (f.isFile && f.name.endsWith(".aot") && f.length() > 88L) {
+                count++
+                total += f.length()
+            }
+        }
+        return AotCacheInfo(count, total)
+    }
+
+    fun clearAotCache() {
+        aotStampFile.delete()
+        File(files, "c.aot").deleteRecursively()
+    }
+
+    private fun aotStamp(): String? {
+        val kernel = File(libraries, "libpocketnt.so")
+        val imageMarker = File(files, ".w10m-image")
+        if (!kernel.isFile || !imageMarker.isFile || !File(drive, "Windows/SysArm32").isDirectory) return null
+        val overlayStamp = overlayStampFile.takeIf { it.isFile }?.let { runCatching { it.readText().trim() }.getOrNull() }.orEmpty()
+        return "PNTAOT02|${kernel.length()}|${kernel.lastModified()}|${imageMarker.length()}|${imageMarker.lastModified()}|$overlayStamp"
+    }
+
+    /**
+     * Pre-compiles 32-bit Windows DLL/EXE modules to ARM64 (in `c.aot/`).
+     * When [force] is false (normal startup), performs a fast header-only scan and compiles only
+     * uncompiled or modified files (staying silent if everything is up to date).
+     * When [force] is true (Settings -> Pre-compile), recompiles every 32-bit module from scratch.
+     */
+    fun precompileAot(force: Boolean = false, started: (Process) -> Unit, progress: (done: Float?, detail: String?, counter: String?) -> Unit) {
+        syncOverlay()
+        if (!force && !autoCompileAot) return
+        val kernel = File(libraries, "libpocketnt.so")
+        val imageMarker = File(files, ".w10m-image")
+        if (!kernel.isFile || !imageMarker.isFile || !File(drive, "Windows/SysArm32").isDirectory) return
+
+        var showedUi = false
+        if (force) {
+            showedUi = true
+            progress(null, context.getString(R.string.compiling_preparing), null)
+        }
+        val target = if (force) "force" else "all"
+        val cmd = listOf(kernel.path, "--root", drive.path, "--aot", target)
+        val process = ProcessBuilder(cmd)
+            .directory(context.filesDir)
+            .redirectError(aotLog)
+            .start()
+        started(process)
+        process.inputStream.bufferedReader().forEachLine { line ->
+            val f = line.split(" ")
+            when (f.firstOrNull()) {
+                "p" -> if (f.size >= 4) {
+                    showedUi = true
+                    val idx = f[1].toIntOrNull() ?: 0
+                    val total = (f[2].toIntOrNull() ?: 1).coerceAtLeast(1)
+                    val name = f[3]
+                    progress(idx.toFloat() / total.toFloat(), name, "${(idx + 1).coerceAtMost(total)} / $total")
+                }
+                "d" -> if (f.size >= 6) {
+                    showedUi = true
+                    val doneCount = f[1].toIntOrNull() ?: 0
+                    val total = (f[2].toIntOrNull() ?: 1).coerceAtLeast(1)
+                    val name = f[3]
+                    progress(doneCount.toFloat() / total.toFloat(), name, "$doneCount / $total")
+                }
+            }
+        }
+        val code = process.waitFor()
+        if (code == 0) {
+            aotStamp()?.let { want -> runCatching { aotStampFile.writeText(want) } }
+            if (showedUi) progress(1f, context.getString(R.string.compiling_done), null)
+        } else {
+            Log.w(Session.TAG, "AOT pre-compilation exited with code $code")
+        }
+    }
+
+    /** Lightweight stamp of app-install directories so newly installed 32-bit apps can be compiled in background. */
+    fun appInstallStamp(): String {
+        val dirs = listOf(
+            File(drive, "Data/PROGRAMS/WINDOWSAPPS"),
+            File(drive, "Data/Programs/WindowsApps"),
+            File(drive, "Programs"),
+            File(drive, "WPSystem"),
+            File(drive, "AppInstall"),
+        )
+        return buildString {
+            for (d in dirs) {
+                if (d.isDirectory) {
+                    append(d.lastModified()).append(':').append(d.list()?.size ?: 0).append('|')
+                }
+            }
+        }
+    }
+
+    /** Starts a low-priority background incremental AOT pass (`--aot bg`, 2 threads) for newly installed 32-bit apps. */
+    fun startBackgroundAot(): Process? {
+        val kernel = File(libraries, "libpocketnt.so")
+        val imageMarker = File(files, ".w10m-image")
+        if (!kernel.isFile || !imageMarker.isFile || !File(drive, "Windows/SysArm32").isDirectory) return null
+        return runCatching {
+            ProcessBuilder(listOf(kernel.path, "--root", drive.path, "--aot", "bg"))
+                .directory(context.filesDir)
+                .redirectError(aotBgLog)
+                .redirectOutput(ProcessBuilder.Redirect.to(File("/dev/null")))
+                .start()
+        }.getOrNull()
+    }
+
     /** Boots the phone. The kernel serves its screen on the abstract socket `socket`; see [Link]. */
-    fun startKernel(socket: String, width: Int, height: Int): Process {
+    fun startKernel(socket: String, width: Int, height: Int, refreshHz: Int = 60): Process {
         patchXboxConfig()
         syncOverlay()
         kernelLog.renameTo(File(context.filesDir, "kernel.last.log")) // what a restart was for
         started = System.currentTimeMillis()
         val limited = !limit.lifted()
         spare = if (limited) List(SPARE) { ProcessBuilder("/system/bin/cat").start() } else emptyList()
-        return ProcessBuilder(
+        val cmd = mutableListOf(
             File(libraries, "libpocketnt.so").path,
-            "--root", drive.path, "--log", kernelLog.path, "-v", "--no-console", "--session", socket, "--boot",
-        ).directory(context.filesDir).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(kernelLog)).apply {
+            "--root", drive.path, "--log", kernelLog.path,
+        )
+        if (verboseLog) cmd += "-v"
+        cmd += listOf("--no-console", "--session", socket, "--boot")
+        return ProcessBuilder(cmd).directory(context.filesDir).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(kernelLog)).apply {
             environment()["TMPDIR"] = context.cacheDir.path
             environment()["POCKETNT_SCREEN_SIZE"] = "${width}x$height"
+            environment()["POCKETNT_REFRESH_RATE"] = "${refreshHz.coerceIn(30, 240)}"
             environment()["POCKETNT_LOG_LIMIT"] = "4000000"
+            if (showFps && verboseLog) environment()["POCKETNT_FLIPSTATS"] = "1"
             // Said in either case: a kernel that is older than the driver takes it for every program if nothing is said.
-            environment()["POCKETNT_GPU"] = if (gpu && gpuDriver()) "1" else "0"
-            // How many processes Windows may have. The kernel ends suspended apps before it goes over, as Windows does
-            // when memory is short.
+            environment()["POCKETNT_GPU"] = when {
+                !gpu || !gpuDriver() -> "0"
+                gpuAllApps -> "apps"
+                else -> "1"
+            }
+            // Lumia-native background behavior: do not cap suspended apps by an arbitrary count;
+            // budget.cpp keeps all suspended apps & background tasks alive until real RAM pressure hits.
             environment()["POCKETNT_PROCESSES"] = if (limited) "$PROCESSES" else "0"
-            environment()["POCKETNT_SUSPENDED"] = "${suspendedApps()}"
+            environment()["POCKETNT_SUSPENDED"] = "0"
             if (limited) environment()["POCKETNT_CANARY"] = spare.mapNotNull(::pidOf).joinToString(",")
-            environment()["POCKETNT_LOGTIME"] = "1"  // seconds before each line, to see what waits for what
+            if (verboseLog) environment()["POCKETNT_LOGTIME"] = "1"
         }.start()
     }
 
@@ -847,13 +1010,6 @@ class Windows(private val context: Context) {
      */
     private var spare = emptyList<Process>()
 
-    /** How many apps that are not in front may stay in memory. Each has 30 to 200 MB; Windows does not hear that Android has little left. */
-    private fun suspendedApps(): Int {
-        val info = ActivityManager.MemoryInfo().also { context.getSystemService(ActivityManager::class.java).getMemoryInfo(it) }
-        val gigabytes = info.totalMem / 1e9 // a phone sold with 6 GB says 5.4 to 5.9
-        return if (gigabytes < 4.5) 3 else if (gigabytes < 7) 5 else 8
-    }
-
     private fun pidOf(p: Process): Int? = Regex("pid=(\\d+)").find("$p")?.groupValues?.get(1)?.toInt()
 
     val limit = ChildLimit(context)
@@ -872,6 +1028,74 @@ class Windows(private val context: Context) {
         if (!process.waitFor(2, TimeUnit.SECONDS)) process.destroyForcibly()
         old.forEach(Process::destroy)
         endStrays()
+    }
+
+    /**
+     * Upgrades installed WP 7.0 Silverlight/XNA apps (RuntimeType 2 or 3, ApplicationPlatformVersion 1792 = 0x0700)
+     * to WP 7.1 (1793 = 0x0701) and enables Start-tile Fast App Resume in StateRepository-Machine.srd while Windows
+     * is stopped.
+     * Verified against W10M 10.0.15254:
+     * - execmanserver.dll!0x180085004..0x18008503c: dehydrates/kills TaskHost.exe on Start ONLY when RuntimeType is 2/3
+     *   and AppPlatformVersion == 7.0; for 7.1+ it Freezes (0x41) and keeps the app dormant in RAM for Fast App Switching.
+     * - pacmanserver.dll!0x18015b390..0x18015b408 & enum table 0x180094710: ActivationPolicy 0=Resume, 1=ResumeSameParams,
+     *   2=Replace, 3=ReplaceSameParams; WP7/8 XAP manifests default to Replace (2), which restarts the app on Start-tile tap.
+     * - execmanserver.dll!0x18006a4c4..0x18006a528 (ForegroundTaskManager::GetActivationPolicy): for RuntimeType != 1 and
+     *   AppPlatformVersion == 7.1 (0x0701), forces ActivationPolicy = 5 (ReplaceIfNotForeground) UNLESS TaskInfo+0xc74 != 0,
+     *   which execmanserver.dll!0x180061a78..0x180061b04 sets when Task.BackgroundExecability contains 'LocationTracking',
+     *   forcing ActivationPolicy back to 0 (PM_ACTIVATION_POLICY_RESUME) without changing WP 7.1 quirk mode.
+     */
+    fun enableWp7FastAppSwitching() {
+        val dbFile = listOf("Data", "ProgramData", "Microsoft", "Windows", "AppRepository", "StateRepository-Machine.srd")
+            .fold(drive as File?) { at, seg ->
+                at?.listFiles()?.firstOrNull { it.name.equals(seg, ignoreCase = true) }
+            } ?: return
+        if (!dbFile.isFile) return
+        try {
+            val flags = SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.NO_LOCALIZED_COLLATORS
+            SQLiteDatabase.openDatabase(dbFile.path, null, flags).use { db ->
+                val count = db.rawQuery(
+                    "SELECT COUNT(*) FROM Xap WHERE ApplicationPlatformVersion = 1792 " +
+                        "AND _XapID IN (SELECT ProductId FROM Task WHERE RuntimeType IN (2, 3))",
+                    null,
+                ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+                if (count > 0) {
+                    db.execSQL(
+                        "UPDATE Xap SET ApplicationPlatformVersion = 1793 " +
+                            "WHERE ApplicationPlatformVersion = 1792 " +
+                            "AND _XapID IN (SELECT ProductId FROM Task WHERE RuntimeType IN (2, 3))",
+                    )
+                    Log.i("W10M", "Upgraded $count WP 7.0 XNA/Silverlight app(s) to 7.1 Fast App Switching")
+                }
+                val policyCount = db.rawQuery(
+                    "SELECT COUNT(*) FROM Task WHERE TaskType = 1 AND RuntimeType IN (2, 3) AND ActivationPolicy = 2",
+                    null,
+                ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+                if (policyCount > 0) {
+                    db.execSQL(
+                        "UPDATE Task SET ActivationPolicy = 0 " +
+                            "WHERE TaskType = 1 AND RuntimeType IN (2, 3) AND ActivationPolicy = 2",
+                    )
+                    Log.i("W10M", "Updated ActivationPolicy to Resume (0) for $policyCount WP7/8 task(s)")
+                }
+                val resumeCount = db.rawQuery(
+                    "SELECT COUNT(*) FROM Task WHERE TaskType = 1 AND RuntimeType IN (2, 3) " +
+                        "AND (BackgroundExecability IS NULL OR BackgroundExecability = '') " +
+                        "AND ProductId IN (SELECT _XapID FROM Xap WHERE ApplicationPlatformVersion = 1793)",
+                    null,
+                ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+                if (resumeCount > 0) {
+                    db.execSQL(
+                        "UPDATE Task SET BackgroundExecability = 'LocationTracking' " +
+                            "WHERE TaskType = 1 AND RuntimeType IN (2, 3) " +
+                            "AND (BackgroundExecability IS NULL OR BackgroundExecability = '') " +
+                            "AND ProductId IN (SELECT _XapID FROM Xap WHERE ApplicationPlatformVersion = 1793)",
+                    )
+                    Log.i("W10M", "Enabled Start-tile Fast App Resume for $resumeCount WP 7.1 task(s)")
+                }
+            }
+        } catch (e: Exception) {
+            Log.w("W10M", "enableWp7FastAppSwitching skipped: $e")
+        }
     }
 
     /** Ends processes of ours that a killed app left behind, and the kernel's that outlive their session. */

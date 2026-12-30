@@ -122,10 +122,22 @@ std::vector<Property> own_properties(const Object& o) {
     return all;
 }
 
-std::optional<Property> get(const Object& o, const Key& k) {
+std::optional<Property> get(const Shared& sh, const Object& o, const Key& k) {
     for (const Stored& s : o.properties)
         if (s.key == k) return Property{k, s.type, {s.data.begin(), s.data.end()}};
-    return own_property(o, k);
+    if (auto p = own_property(o, k)) return p;
+    // Windows DevQuery exposes parent device properties on interface objects, including built-in
+    // DEVPKEY_Device_* keys (e.g. Enumerator queried by MMDevAPI.dll, IsPresent, Status).
+    if (o.kind == Kind::Interface && !o.device.empty()) {
+        for (const Object& d : sh.objects) {
+            if (d.kind == Kind::Device && same_name(d.id, o.device)) {
+                for (const Stored& s : d.properties)
+                    if (s.key == k) return Property{k, s.type, {s.data.begin(), s.data.end()}};
+                return own_property(d, k);
+            }
+        }
+    }
+    return {};
 }
 
 // With the lock held.
@@ -344,7 +356,7 @@ bool compare(const std::optional<Property>& have, const Condition& c) {
 }
 
 // The conditions from `at` to the one that closes the bracket: all have to hold, or with `any` one of them.
-bool matches(const Object& o, const std::vector<Condition>& all, size_t& at, u32 closing, bool any, int depth = 0) {
+bool matches(const Shared& sh, const Object& o, const std::vector<Condition>& all, size_t& at, u32 closing, bool any, int depth = 0) {
     if (depth > 32) return at = all.size(), false;
     bool result = !any;
     while (at < all.size()) {
@@ -352,11 +364,11 @@ bool matches(const Object& o, const std::vector<Condition>& all, size_t& at, u32
         const u32 bracket = c.op & 0xF00000;
         bool one;
         if (bracket == closing && closing) return result;
-        if (bracket == kAndOpen) one = matches(o, all, at, kAndClose, false, depth + 1);
-        else if (bracket == kOrOpen) one = matches(o, all, at, kOrClose, true, depth + 1);
-        else if (bracket == kNotOpen) one = !matches(o, all, at, kNotClose, false, depth + 1);
+        if (bracket == kAndOpen) one = matches(sh, o, all, at, kAndClose, false, depth + 1);
+        else if (bracket == kOrOpen) one = matches(sh, o, all, at, kOrClose, true, depth + 1);
+        else if (bracket == kNotOpen) one = !matches(sh, o, all, at, kNotClose, false, depth + 1);
         else if (!c.op) continue;
-        else one = compare(get(o, c.with.key), c) != !!(c.op & kNot);
+        else one = compare(get(sh, o, c.with.key), c) != !!(c.op & kNot);
         result = any ? result || one : result && one;
     }
     return result;
@@ -544,7 +556,7 @@ std::optional<Property> property(Kind kind, const std::u16string& id, const Key&
     Shared& sh = shared();
     ke::Guard g;
     const Object* o = look_up(sh, kind, id);
-    return o ? get(*o, key) : std::nullopt;
+    return o ? get(sh, *o, key) : std::nullopt;
 }
 
 std::vector<Key> keys(Kind kind, const std::u16string& id) {
@@ -577,7 +589,7 @@ std::vector<Found> find(Kind kind, const std::vector<std::u16string>& ids, const
     for (const Object& o : sh.objects) {
         size_t at = 0;
         if (o.kind != kind || (!ids.empty() && std::none_of(ids.begin(), ids.end(), [&](const auto& id) { return same_name(o.id, id); })) ||
-            !matches(o, conditions, at, 0, false))
+            !matches(sh, o, conditions, at, 0, false))
             continue;
         Found f{text(o.id), o.change, {}};
         if (all) {
@@ -585,7 +597,7 @@ std::vector<Found> find(Kind kind, const std::vector<std::u16string>& ids, const
             for (Property& p : own_properties(o))
                 if (std::none_of(f.properties.begin(), f.properties.end(), [&](const Property& q) { return q.key == p.key; })) f.properties.push_back(std::move(p));
         } else {
-            for (const Key& k : wanted) f.properties.push_back(get(o, k).value_or(Property{k, 0, {}}));
+            for (const Key& k : wanted) f.properties.push_back(get(sh, o, k).value_or(Property{k, 0, {}}));
         }
         found.push_back(std::move(f));
     }

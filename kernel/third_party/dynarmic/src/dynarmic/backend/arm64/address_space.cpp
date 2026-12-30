@@ -87,6 +87,9 @@ CodePtr AddressSpace::GetOrEmit(IR::LocationDescriptor descriptor) {
     if (CodePtr block_entry = Get(descriptor)) {
         return block_entry;
     }
+    if (CodePtr aot_entry = TryLoadAotBlock(descriptor)) {
+        return aot_entry;
+    }
 
     u64 fpsr;  // PocketNT: the program's flags are in there
     asm volatile("mrs %0, fpsr" : "=r"(fpsr));
@@ -114,6 +117,7 @@ void AddressSpace::Invalidate(const std::vector<u32>& gone) {
     }
 
     ProtectCodeMemory();
+    OnInvalidate(gone);
 }
 
 void AddressSpace::ClearCache() {
@@ -161,6 +165,7 @@ EmittedBlockInfo AddressSpace::Emit(IR::Block block) {
         leaving.push_back({static_cast<u32>(entry + at), static_cast<u32>(pc), static_cast<u32>((here & kIt) >> 40)});
     }
 
+    RecordAotBlock(block, block_info);
     Link(block_info);
     Relink(target, block_info.entry_point);
 
@@ -183,6 +188,9 @@ void AddressSpace::Link(EmittedBlockInfo& block_info) {
         switch (target) {
         case LinkTarget::ReturnToDispatcher:
             c.B(prelude_info.return_to_dispatcher);
+            break;
+        case LinkTarget::FastDispatch:
+            c.B(prelude_info.fast_dispatch);
             break;
         case LinkTarget::ReturnFromRunCode:
             c.B(prelude_info.return_from_run_code);

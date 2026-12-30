@@ -31,6 +31,7 @@
 #include "../log.hpp"
 #include "../spawn.hpp"
 #include "../vm.hpp"
+#include "../wow/wow.hpp"
 #include "session.hpp"
 
 namespace pn::win32k {
@@ -44,6 +45,8 @@ constexpr u32 kLosses = 2;  // so many in a session, and the GPU is left alone
 struct Session {  // for all programs
     std::atomic<u32> losses{0};
     std::atomic<bool> unfit{false};
+    std::atomic<bool> verified{false};
+    std::atomic<bool> use_copy{false};
     char why[200] = {};  // unfit
 };
 Session& session() { return shared_state<Session>(SLOT_GPU); }
@@ -112,10 +115,15 @@ std::shared_ptr<Link> start(std::string& why) {
     auto l = std::make_shared<Link>();
     int sv[2] = {-1, -1}, pid = -1;
     if (ftruncate(mem, kHeader + kRingSize) == 0 &&
-        nt_success(AddressSpace::get().map_view(l->base, kHeader + kRingSize, MEM_MAPPED, PAGE_READWRITE, mem, 0, true, nullptr)) &&
+        nt_success(AddressSpace::get().map_view(l->base, kHeader + kRingSize, MEM_MAPPED, PAGE_READWRITE, mem, 0, true, nullptr,
+                                                wow::active() ? wow::kZeroBits : 0)) &&
         socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) == 0) {
         l->header = reinterpret_cast<Header*>(l->base);
         l->header->exempt = is_start();
+        if (session().verified.load(std::memory_order_acquire)) {
+            l->header->skip_self_test = 1;
+            l->header->use_copy = session().use_copy.load(std::memory_order_acquire) ? 1 : 0;
+        }
         if (const char* n = std::getenv("POCKETNT_GPU_FAIL")) l->header->fail_shader = static_cast<u32>(std::atoi(n));
         pid = spawn_gpu({sv[1], mem, log_fd()});
         ::close(sv[1]);
@@ -140,6 +148,8 @@ std::shared_ptr<Link> start(std::string& why) {
         l->header->lost = 1;  // so that it is killed if it hangs
         return nullptr;
     }
+    session().use_copy.store(l->header->use_copy != 0, std::memory_order_release);
+    session().verified.store(true, std::memory_order_release);
     PN_INFO("[gpu] started, process %d", pid);
     return l;
 }
@@ -150,7 +160,13 @@ NTSTATUS connect(Escape& e) {
     std::string why;
     if (!l || !l->alive()) l = start(why);
     if (!l) return give_up(why), st::UNSUCCESSFUL;
-    if (is_start()) logf("[start] drawn by GPU %.*s", static_cast<int>(sizeof l->header->name), l->header->name);
+    if (is_start()) {
+        logf("[start] drawn by GPU %.*s", static_cast<int>(sizeof l->header->name), l->header->name);
+    } else {
+        const std::string app = narrow(process().image_path.substr(process().image_path.find_last_of(u'\\') + 1));
+        logf("[gpu] %s (%s) drawn by GPU %.*s", app.c_str(), wow::active() ? "32-bit" : "64-bit",
+             static_cast<int>(sizeof l->header->name), l->header->name);
+    }
     g_links[++g_last] = l;
     e.link = g_last;
     e.p = l->base;
@@ -165,7 +181,8 @@ NTSTATUS add_arena(Link& l, Escape& e) {
     std::vector<int> fds;
     if (recv_fds(l.sock, &number, sizeof number, fds) != sizeof number || !number || fds.size() != 1) return l.alive(), st::NO_MEMORY;
     u64 base = 0;
-    NTSTATUS s = AddressSpace::get().map_view(base, q.size, MEM_MAPPED, PAGE_READWRITE, fds[0], 0, true, nullptr);
+    NTSTATUS s = AddressSpace::get().map_view(base, q.size, MEM_MAPPED, PAGE_READWRITE, fds[0], 0, true, nullptr,
+                                              wow::active() ? wow::kZeroBits : 0);
     ::close(fds[0]);
     if (!nt_success(s)) return s;
     l.arenas.push_back(base);
@@ -243,10 +260,15 @@ static NTSTATUS unfit(Link& l, u32 lacks) {
     return st::SUCCESS;
 }
 
-// The process has just crashed: no lock of the session, and none to wait for.
+// The process has just crashed: only count a GPU loss if a Vulkan child actually died,
+// not when a Windows/.NET/XAML app throws an unrelated unhandled exception while pntgpu is healthy.
 void gpu_program_crashed() {
     std::unique_lock lk(g_mu, std::try_to_lock);
-    if (lk && !g_links.empty() && session_has(SLOT_GPU)) logf("[gpu] a program that draws with the GPU has crashed: loss %u of this session", ++session().losses);
+    if (!lk || g_links.empty() || !session_has(SLOT_GPU)) return;
+    bool died = false;
+    for (auto& [n, l] : g_links)
+        if (!l->alive()) died = true;
+    if (!died) logf("[gpu] a program that draws with the GPU has crashed, but pntgpu is still alive (not counted as a loss)");
 }
 
 NTSTATUS gpu_escape(Escape& e) {
@@ -260,6 +282,15 @@ NTSTATUS gpu_escape(Escape& e) {
         return st::SUCCESS;
     case Escape::Wait: return wait(*l, e);
     case Escape::Unfit: return unfit(*l, e.a);
+    case Escape::Copy: {  // for a 32-bit program, whose own memcpy is translated. All of both ranges has to be the program's
+        CopyArgs args;
+        auto& as = AddressSpace::get();
+        if (!e.a || !as.readable(e.p, sizeof args)) return st::INVALID_PARAMETER;
+        std::memcpy(&args, gp<const void>(e.p), sizeof args);
+        if (!as.readable(args.src, e.a) || !as.writable(args.dst, e.a)) return st::ACCESS_VIOLATION;
+        std::memcpy(gp<void>(args.dst), gp<const void>(args.src), e.a);
+        return st::SUCCESS;
+    }
     case Escape::Disconnect: {
         std::lock_guard lk(g_mu);
         l->alive();  // counts a loss that nobody has seen yet

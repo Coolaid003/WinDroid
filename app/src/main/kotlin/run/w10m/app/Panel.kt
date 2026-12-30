@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.graphics.text.LineBreaker
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
@@ -21,7 +22,29 @@ class Panel(activity: Activity, private val look: Look, private val session: Ses
     private val above = View(activity)
     private val logo = look.icon(R.drawable.ic_tiles, look.colors.accent)
     private val title = look.text(24f, face = Look.Face.LIGHT).centred()
+    private val compileCount = look.text(13f, look.soft).apply {
+        isSingleLine = true
+        maxLines = 1
+        gravity = Gravity.START
+    }
+    private val compilePct = look.text(13f, look.soft).apply {
+        isSingleLine = true
+        maxLines = 1
+        gravity = Gravity.END
+    }
+    private val compileHeader = look.row().apply {
+        visibility = GONE
+        addView(compileCount, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        addView(compilePct, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+    }
     private val bar = Bar(activity, look)
+    private val compileFile = look.text(13f, look.soft).apply {
+        isSingleLine = true
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.MIDDLE
+        gravity = Gravity.CENTER
+        visibility = GONE
+    }
     private val percent = look.text().centred()
     private val amount = look.text(13f, look.soft).centred()
     private val pace = look.text(13f, look.soft).centred()
@@ -52,7 +75,15 @@ class Panel(activity: Activity, private val look: Look, private val session: Ses
             addView(above, LinearLayout.LayoutParams(1, 0))
             addView(logo, LinearLayout.LayoutParams(look.epx(80), look.epx(80)))
             addView(title, look.full(32))
-            addView(bar, look.full(24).apply {
+            addView(compileHeader, look.full(20).apply {
+                marginStart = look.epx(12)
+                marginEnd = look.epx(12)
+            })
+            addView(bar, look.full(10).apply {
+                marginStart = look.epx(12)
+                marginEnd = look.epx(12)
+            })
+            addView(compileFile, look.full(10).apply {
                 marginStart = look.epx(12)
                 marginEnd = look.epx(12)
             })
@@ -96,14 +127,28 @@ class Panel(activity: Activity, private val look: Look, private val session: Ses
         val work = s as? Session.State.Unpacking
         val busy = work != null || s == Session.State.Starting || s == Session.State.Closing
         logo.imageTintList = ColorStateList.valueOf(if (busy) look.colors.accent else look.part(0.4f))
+        val compiling = work?.work == Windows.Work.COMPILE
         // Nobody can say yet how much it is: the dots run through the line, which is there already.
-        val line = work != null && (work.done != null || work.work == Windows.Work.DOWNLOAD)
+        val line = work != null && (work.done != null || work.work == Windows.Work.DOWNLOAD || compiling)
         bar.visibility = if (line) VISIBLE else GONE
         bar.done = work?.done
         dots.visibility = if (busy && !line) VISIBLE else GONE
-        write(percent, work?.done?.let { "${(it * 100).toInt()}%" })
-        write(amount, work?.amount)
-        write(pace, work?.pace)
+        if (compiling) {
+            compileHeader.visibility = VISIBLE
+            compileCount.text = work!!.counter.orEmpty()
+            compilePct.text = work.done?.let { "${(it * 100).toInt()}%" }.orEmpty()
+            compileFile.visibility = VISIBLE
+            compileFile.text = work.amount.orEmpty()
+            write(percent, null)
+            write(amount, null)
+            write(pace, null)
+        } else {
+            compileHeader.visibility = GONE
+            compileFile.visibility = GONE
+            write(percent, work?.done?.let { "${(it * 100).toInt()}%" })
+            write(amount, work?.amount)
+            write(pace, work?.pace)
+        }
         // Their lines are kept free until they are known, or everything would move then.
         if (work?.work == Windows.Work.DOWNLOAD) for (v in listOf(percent, pace)) if (v.visibility == GONE) v.visibility = INVISIBLE
         write(detail, null)

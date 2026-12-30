@@ -346,7 +346,7 @@ struct Origin {
 constexpr char kOriginMagic[8] = {'P', 'N', 'T', 'I', 'M', 'G', '0', '1'};
 // Where they go: above what programs usually get, below the session (win32k::kSessionBase).
 constexpr u64 kSharedLow = 0x2000000000, kSharedHigh = 0x2F00000000;
-constexpr u64 kSharedLow32 = 0x50000000, kSharedHigh32 = 0x7E000000;  // for ARM32 images
+constexpr u64 kSharedLow32 = 0x30000000, kSharedHigh32 = 0x7E000000;  // 1.25 GB for ARM32 images (all SysArm32 + WindowsApps)
 
 std::string g_images;  // the directory; empty: none
 std::vector<std::string> g_installed;  // the directories whose images are kept
@@ -536,9 +536,45 @@ void images_init(const std::string& root, bool tidy) {
     if (const char* e = std::getenv("POCKETNT_SHARED_IMAGES"); e && *e == '0') return;
     g_images = root + ".images";
     if (mkdir(g_images.c_str(), 0700) != 0 && errno != EEXIST) return g_images.clear();
-    for (const char* d : {"/Windows/", "/Program Files/", "/Program Files (x86)/", "/Program Files (Arm)/"})
+    for (const char* d : {"/Windows/", "/Program Files/", "/Program Files (x86)/", "/Program Files (Arm)/",
+                          "/Data/PROGRAMS/", "/Data/Programs/", "/Programs/", "/WPSystem/", "/AppInstall/"})
         g_installed.push_back(root + d);
     if (tidy) tidy_shared_images();
+}
+
+bool peek_shared_base_32(const std::string& host_path, int src_fd, u64& base_out) {
+    if (g_images.empty() || src_fd < 0 || host_path.empty()) return false;
+    Origin want{};
+    if (!origin_of(src_fd, host_path, want)) return false;
+    const std::string cached = shared_name(host_path);
+    int fd = ::open(cached.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    struct stat sb;
+    Origin got{};
+    const bool ok = fstat(fd, &sb) == 0 && sb.st_size > static_cast<off_t>(kPage) &&
+                    pread(fd, &got, sizeof got, sb.st_size - static_cast<off_t>(kPage)) == static_cast<ssize_t>(sizeof got) &&
+                    same_origin(got, want) && got.base && got.base < (1ull << 32);
+    ::close(fd);
+    if (!ok) return false;
+    base_out = got.base;
+    return true;
+}
+
+bool read_shared_image_32(const Section& sec, u64& base_out, std::vector<u8>& bytes_out) {
+    if (!sec.img.arm32 || sec.img.size_of_image < kPage) return false;
+    Origin o{};
+    int fd = shared_image(sec, o);
+    if (fd < 0) return false;
+    const u64 sz = sec.img.size_of_image;
+    bytes_out.resize(sz);
+    const bool ok = full_pread(fd, bytes_out.data(), sz, 0);
+    ::close(fd);
+    if (!ok || !o.base || o.base >= (1ull << 32)) {
+        bytes_out.clear();
+        return false;
+    }
+    base_out = o.base;
+    return true;
 }
 
 NTSTATUS map_image(const std::shared_ptr<Section>& sec, u64& base) {

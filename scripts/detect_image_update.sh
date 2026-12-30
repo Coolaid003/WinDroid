@@ -29,6 +29,11 @@ IMAGE_PATHS=(
   scripts/build_image.sh
 )
 
+# Up to this commit the changes to IMAGE_PATHS were looked at by hand, and the last published image is still the right one:
+# full.toml has new pntd3d.dll checksums and the 32-bit one, and app/overlay/ brings both files to every installation.
+# Without this a tag would point the app at an image that nobody has published. It is ignored once a newer image is out.
+IMAGE_CHECKED_AT="e80928073fbf77b71ccf8bbcea4c1bee41d1f46e"
+
 # Resolve owner/repo.
 REPO="${GH_REPO:-}"
 if [[ -z "$REPO" ]]; then
@@ -66,7 +71,12 @@ elif [[ -z "$PREV_IMAGE_TAG" ]]; then
   NEEDS_IMAGE="true"
   REASON="no previous GitHub Release contains ${IMAGE_ASSET}"
 else
-  CHANGED_FILES="$(git diff --name-only "${PREV_IMAGE_TAG}..HEAD" -- "${IMAGE_PATHS[@]}" || true)"
+  SINCE="$PREV_IMAGE_TAG"
+  if git merge-base --is-ancestor "$PREV_IMAGE_TAG" "$IMAGE_CHECKED_AT" 2>/dev/null \
+    && git merge-base --is-ancestor "$IMAGE_CHECKED_AT" HEAD 2>/dev/null; then
+    SINCE="$IMAGE_CHECKED_AT"
+  fi
+  CHANGED_FILES="$(git diff --name-only "${SINCE}..HEAD" -- "${IMAGE_PATHS[@]}" || true)"
   if [[ -n "$CHANGED_FILES" ]]; then
     NEEDS_IMAGE="true"
     REASON="image inputs changed since ${PREV_IMAGE_TAG}"

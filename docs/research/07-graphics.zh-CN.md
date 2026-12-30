@@ -129,7 +129,7 @@ Escape（类型 0），第一个 u32 是编号：
 ## 9. 测试和调试选项
 
 回归（`kernel/tests/run.sh`）中的图形测试：`dwm`（M3）、`m4`、`quota`、`torn`（图形进程死亡，第 10.4 节），后三个在
-`kernel/tests/gfx/test.sh`。本文的测量（反复启动应用、量帧率和 CPU、随机杀死会话、逐点比较画面）用一次性的脚本做，没有放进仓库。
+`kernel/tests/gfx/test.sh`；还有 `gpu`（第 13.19 节）。本文的测量（反复启动应用、量帧率和 CPU、随机杀死会话、逐点比较画面）用一次性的脚本做，没有放进仓库。
 
 调试选项（只影响测试）：`POCKETNT_FLIPSTATS=1` 每 2 秒记录帧数和 CPU；`POCKETNT_POOLSTATS=1` 每 2 秒记录各进程的池用量；
 `POCKETNT_DIE_IN=服务名:N` 让第 N 次调用该服务的进程用 SIGKILL 杀死自己（驱动在这次调用中分配内存时在驱动里、持有驱动的锁，
@@ -462,7 +462,7 @@ pntgpu 在这里不启动。AHardwareBuffer 可以在两个进程间 mmap，但�
 
 默认关闭；`POCKETNT_GPU=1` 打开，只对 `C:\PROGRAMS\Start\StartHost.exe` 有效（按完整路径判断，别处同名的程序不算）。代码是我们自己的，不改微软的文件：
 
-- `pntd3d.dll`（`driver/umd`）：Windows 程序里的 Direct3D 11 用户态驱动，只导入 kernelbase.dll 和 ntdll.dll；
+- `pntd3d.dll`（`driver/umd`）：Windows 程序里的 Direct3D 11 用户态驱动（32 位程序的见第 13.19 节），只导入 kernelbase.dll 和 ntdll.dll；
 - `pntgpu`（`driver/gpu`）：Android 进程，执行 Vulkan；每个用 GPU 的程序一个，随最后一个设备结束；
 - `win32k/gpu.cpp`：内核的一半，启动 pntgpu，管理共享内存，发现它的死亡。
 
@@ -560,7 +560,7 @@ StartHost 78 MB（WARP 61 MB），pntgpu 25 MB；全部进程合计 781 MB（WAR
 3. `NtGdiDdDDIOpenResourceFromNtHandle` 把三者一起还给打开者（互斥体 0x54，围栏 0x64）。
 
 等待者每 100 毫秒看一次持有者的进程是否还在；不在了就返回 WAIT_ABANDONED，不会永远等下去。
-GPU 驱动另外需要 `OpenResource`：同一进程的两个设备共用一个 pntgpu，所以打开的纹理就是同一个图像。别的进程的纹理它不能打开。
+GPU 驱动另外需要 `OpenResource`：同一进程的两个设备共用一个 pntgpu，所以打开的纹理就是同一个图像。别的进程的纹理见第 13.19 节。
 
 【观察】圆环出现。它在 Start 出现时动一次，以后每次从应用回到 Start 又动一次；从应用列表回来不动。
 
@@ -716,3 +716,48 @@ Android 怎么数【源码：`PhantomProcessList.java`，android16-release】：
 - `isolatedProcess`：【推断】这样的进程不许打开 GPU 设备。
 
 决定（12 月 27 日）：现在不做。应用 0.6.1 起先引导用户解除 Android 的限制，GPU 默认关闭，内存代价没有量过。
+
+### 13.19 驱动给更多程序用：32 位程序、进程间的纹理、A8、保存的管线（2026-12-29）
+
+Start 的行为没有变：`POCKETNT_GPU=1` 仍然只给 StartHost.exe，dwm 留在 WARP。`POCKETNT_GPU` 也可以写程序名（`a.exe,b.exe`），或写 `apps` 表示每个程序。
+App 不会设置这两种，它们只用于测试；每个这样的程序多一个 pntgpu，算进 Android 的 32 个（第 13.18 节）。
+
+**32 位程序。** `Windows\SysArm32\pntd3d.dll` 是同一份源码，用 `kernel/driver/umd/build.sh 目录/pntd3d.dll arm` 构建。环和内存区为它映射在 4 GB 以下；
+32 KB 及以上的复制交给内核（`Escape::Copy`），因为程序自己的 memcpy 要经过翻译。内核检查两段内存都属于这个程序。
+
+**进程间的纹理。** 每个进程画到自己在 GPU 上的图像，大家都能看到的是内核的内存，按 WARP 的布局（第 13.13 节）。像素后面有一个 `SharedTail`
+（`driver/common/protocol.hpp`）：每次改变都加一的计数，以及 WARP 此刻是否正在画这个纹理。所以进程只在内存变新以后才把它取进自己的图像。
+
+- 有别的进程拥有这个纹理，或能用全局句柄打开它时，图像在 flush 时写到内存；交换链的缓冲只在 present 时写。只由同一进程的两个设备共享的纹理
+  只有一个图像，不复制：Cortana 磁贴的圆环就是这样（第 13.14 节）。如果后来别的进程打开这样的纹理，它从下一次 flush 起看到内容。
+- WARP 只在第一批使用共享纹理的命令里，或每次拿到键控互斥体后的第一批里，把它写进 `NtGdiDdDDIRender` 的分配列表；以后画它时不再说明【观察】。
+  所以内核按上下文记住写过的纹理，它的每批命令之后都算一次改变。dwm 除外：它只读各程序的画面。
+- 用 GPU 驱动的程序拿到键控互斥体之后，要等前一个使用者的命令做完，最多 3 秒；WARP 自己的命令在内核的队列里等。
+
+测试 `gpu`（`tests/gfx/gpu.c`，以及用同一份源码的 `tests/arm32/gpu32.c`）让两个程序共享纹理，用全局句柄和键控互斥体；64 位和 32 位，各用 GPU 和 WARP。
+两个目录里都要有 `pntd3d.dll`。
+
+**A8_UNORM。** Vulkan 只有在有 VK_KHR_maintenance5 时才有这种格式。没有时，A8 用 R8 代替，红色就是 alpha：采样、画入、混合、清除、计算着色器写入都是。
+虚拟机的 GPU 没有这个扩展，所以测试走的正是这条路【观察：13 项检查，与 WARP 相同，只有一处舍入差 1 级，以前就有】。
+
+**保存的管线。** pntgpu 把 GPU 驱动编译好的结果存在 `$TMPDIR/pntgpu.vkcache`，所有程序共用一个文件，在 2 秒没有工作时写。文件带校验和，GPU 和它的驱动版本
+必须相同，否则不用。它只节省时间。
+
+**代价**【观察，虚拟机 6 核】
+
+| 画完之后 flush，画的是 | 以前 | 现在 |
+|---|---|---|
+| 自己的纹理，1440x2560 | 0.02 毫秒 | 0.02 毫秒 |
+| 同一进程第二个设备也有的纹理，304x354（圆环） | 0.02 毫秒 | 0.02 至 0.05 毫秒 |
+| 别的进程可能有的纹理，1440x2560 | 0.03 毫秒，但它们什么也看不到 | 2.2 毫秒；同一台机器后来的一次会话里 4.6 至 5.7 毫秒 |
+| 交换链的缓冲，连同 present，1440x2560 | 6.4 至 7.2 毫秒 | 6.5 至 7.0 毫秒 |
+
+**新驱动配旧内核**（镜像可能比 App 新）画得与以前相同；只有先在一个进程内部共享的纹理，在另一个进程里是空的【观察】。
+
+用 WARP 时（没有打开显卡开关的人都是这样），flush 加 present 与以前一样快：各 3 轮，都是 0.6 至 0.8 毫秒。
+
+**虚拟机经不起许多 pntgpu 接连启动**【观察】：偶尔拿不到一块内存（`[gpu] no arena of 64 MB` 说明在哪一步），Vulkan 扩展在一个进程里没有、在下一个里又有，
+虚拟机自己也结束过几次，都在它的 gfxstream 和 MoltenVK 里。以前的构建也一样。所以这类测试要一个一个地跑，并用旧的构建对照。
+
+**没有测试：**任何手机。也就是 GPU 导出自己的内存（`VK_KHR_external_memory_fd`，这里新的只是挑选内存类型和专用分配）、画图的队列不在第一个队列族的 GPU、
+有 VK_KHR_maintenance5 的 GPU。

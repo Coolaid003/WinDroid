@@ -284,7 +284,7 @@ Android 对一个设备上所有 App 的子进程总数限制是 32。【实测�
 | 内核自己的 | 1：会话宿主；它的一个线程负责启动进程 | 3：启动器、zygote、宿主 |
 | 只为观察 | 0 | 2：cmd.exe、svctable.exe |
 | 播放声音时 | +1 `audiodg.exe`，最后一个声音之后 30 秒左右结束；播放的线程在 App 自己的进程里（第 26 节） | 同左 |
-| 使用 Direct3D 的程序 | 只有 StartHost.exe，且 `POCKETNT_GPU=1` 时：+1 `pntgpu`。默认关闭，用 WARP，没有这个进程（见 07-graphics.md 第 13.13 节） | 同左 |
+| 使用 Direct3D 的程序 | 只有 StartHost.exe，且 `POCKETNT_GPU=1` 时：+1 `pntgpu`（这个变量里写程序名或 `apps` 时，只用于测试：每个这样的程序 +1）。默认关闭，用 WARP，没有这个进程（见 07-graphics.md 第 13.13 节） | 同左 |
 
 其余全是 Windows 的进程（旧镜像加 PhoneSvc 时最多 25 个，稳定后 24 个；新镜像的数字见 01-image.md）。所以要减少进程只能合并或去掉 Windows 的服务组。
 首次启动最多同时有 **28 个**（App 的算法：宿主、wininit.exe 和它们启动的 26 个），在安装第一个应用时，约 27 秒处：AppPreInstaller.exe、hubtilerestorehost.exe（或另一个安装用的辅助程序）、oobe.exe、RuntimeBroker.exe、dwm.exe、sihost.exe、20 个服务和系统进程。
@@ -636,7 +636,7 @@ BUILD=… DIR=… kernel/scripts/vm.sh push; DIR=… kernel/tests/run.sh   # 另
 ```
 
 boot（服务表与门状态）、app（App 的启动方式：内核只有一个进程，被信号结束的程序有日志，宿主死后不留进程，lsass 不空转，注册表索引有人看管）、port（ALPC 数据视图的释放、断开时未接收的请求、服务器进程被结束时退回的请求）、remote（映射到别的进程）、link（注册表链接）、full（磁盘满）、
-net（第 15 节）、wfp（防火墙规则的设备：保存、提交、拒绝不认识的请求，06-provisioning.md 第 8 节）、trace（ETW）、critical（关键进程）、protect（受保护进程）、jit（运行时生成的代码：带“跳转目标”标志的内存和会增长的函数表，脚本引擎 chakra.dll 用）、m4、quota、torn（图形）、trap（异常、APC、回调帧）、stack（栈的扩展和用尽）、wait（事件放行所有等待者）、window（MinUser 窗口）、
+net（第 15 节）、wfp（防火墙规则的设备：保存、提交、拒绝不认识的请求，06-provisioning.md 第 8 节）、trace（ETW）、critical（关键进程）、protect（受保护进程）、jit（运行时生成的代码：带“跳转目标”标志的内存和会增长的函数表，脚本引擎 chakra.dll 用）、m4、quota、torn、gpu（图形）、trap（异常、APC、回调帧）、stack（栈的扩展和用尽）、wait（事件放行所有等待者）、window（MinUser 窗口）、
 messages、queue、touch（08-input.md 第 7 节）、dwm（07-graphics.md）、disk、cpu（处理器的功能，第 5 节）、outside（路径走不出盘，第 6 节）、position（几个进程共用一个文件位置，第 3 节）、path（首次启动的环境变量）、token（含提高级别）、hive、keys、regnotify（注册表通知）、cells（反复打开、关闭同名的对象，见第 23 节）、oplock（机会锁）、states（重启后保留的 WNF 状态，两个会话）、phone（第 17 节，三个会话）、nlm（网络状态，第 17 节）、devquery、devices、devrace（第 19 节）、camera（09-camera.md）、consent（第 21 节，应用不能替用户回答）、names（对象已存在时的回答）、apps（`POCKETNT.APPS` 的条件）、poplist（无锁链表的重试）、quirk、transaction（注册表事务）、journal（半条记录、只写了一半的事务）、index 和 regrace（第 22 节）、job（含几个作业同时向一个端口发消息）、budget（进程预算，第 5 节）、com、console（第 20 节）、security（第 21 节）、rights（第 24 节）、
 stranger（第 15 节，从另一台设备的地址；要 root，只在测试机上，没有时跳过）、
 ends（反复结束忙碌的进程、线程、作业）、leave（程序正常结束而别的线程还在触发它的事件，第 9 节）、killed（随机 SIGKILL）。运行期间把注册表日志移开，从镜像原样开始，之后放回。

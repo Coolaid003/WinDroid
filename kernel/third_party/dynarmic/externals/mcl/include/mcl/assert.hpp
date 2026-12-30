@@ -13,6 +13,18 @@
 
 namespace mcl::detail {
 
+struct AssertError : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+struct ScopedAssertToException {
+    bool prev;
+    ScopedAssertToException();
+    ~ScopedAssertToException();
+    ScopedAssertToException(const ScopedAssertToException&) = delete;
+    ScopedAssertToException& operator=(const ScopedAssertToException&) = delete;
+};
+
 [[noreturn]] void assert_terminate_impl(const char* expr_str, fmt::string_view msg, fmt::format_args args);
 
 template<typename... Ts>

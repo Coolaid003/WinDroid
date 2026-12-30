@@ -2,6 +2,28 @@
 <!-- Launcher long-press menu on the app icon: opens SettingsActivity (patterned after tiann/iDroid). -->
 <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
     <shortcut
+        android:shortcutId="files"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_settings"
+        android:shortcutShortLabel="@string/files_title"
+        android:shortcutLongLabel="@string/files_title">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="run.w10m.app"
+            android:targetClass="run.w10m.app.FilesActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="install"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_settings"
+        android:shortcutShortLabel="@string/installer_title"
+        android:shortcutLongLabel="@string/installer_title">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="run.w10m.app"
+            android:targetClass="run.w10m.app.InstallActivity" />
+    </shortcut>
+    <shortcut
         android:shortcutId="settings"
         android:enabled="true"
         android:icon="@drawable/ic_shortcut_settings"

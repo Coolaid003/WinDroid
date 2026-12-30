@@ -205,7 +205,10 @@ static NTSTATUS system_info(u32 cls, u64 buf, u32 len, u32* ret) {
             return st::SUCCESS;
         }
         case 0x67: {  // SystemCodeIntegrityInformation {Length, CodeIntegrityOptions}
-            u32 v[2] = {8, 0};
+            // CODEINTEGRITY_OPTION_ENABLED (0x01) | TESTSIGN (0x02) | FLIGHTING_ENABLED (0x200):
+            // crypt32 checks 0x200 to trust Microsoft Development Root CA 2014 (Flight Signing, needed for
+            // native MicrosoftEdge.appx); wintrust checks 0x02 to trust test/debug-signed packages.
+            u32 v[2] = {8, 0x203};
             return put_fixed(buf, len, ret, v);
         }
         case 0x69: {  // SystemProcessorBrandString
@@ -714,7 +717,7 @@ NTSYS(NtOpenPrivateNamespace) {
     ensure_namespace();
     std::u16string path = private_namespace(c.arg(3));
     if (path.empty()) return st::INVALID_PARAMETER;
-    if (!ke::has_directory(path)) return st::OBJECT_NAME_NOT_FOUND;
+    if (!ke::has_directory(path)) return st::OBJECT_PATH_NOT_FOUND;
     auto d = directory(path);
     u32 access = c.arg32(1);
     if (NTSTATUS s = may_open(*d, access); !nt_success(s)) return s;

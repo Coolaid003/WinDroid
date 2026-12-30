@@ -69,6 +69,14 @@ IMPORT int CreateEnvironmentBlock(void**, HANDLE, int);
 IMPORT u32 ExpandEnvironmentStringsW(const char16_t*, char16_t*, u32);
 IMPORT u32 WaitForSingleObject(HANDLE, u32);
 IMPORT int GetExitCodeProcess(HANDLE, u32*);
+IMPORT int CreateDirectoryW(const char16_t*, void*);
+IMPORT HANDLE CreateMutexW(void*, int, const char16_t*);
+IMPORT int ReleaseMutex(HANDLE);
+IMPORT void* CertOpenStore(const char*, u32, void*, u32, const void*);
+IMPORT int CertCloseStore(void*, u32);
+IMPORT int CertAddEncodedCertificateToStore(void*, u32, const u8*, u32, u32, void*);
+IMPORT int CryptStringToBinaryW(const char16_t*, u32, u32, u8*, u32*, u32*, u32*);
+IMPORT HRESULT DMProcessConfigXML(const char16_t*, u32, char16_t**);
 struct FindData { u32 attributes, times[6], size[2], reserved[2]; char16_t name[260], other[14]; u32 room[3]; };
 
 static const char16_t kPublisher[] = u"CN=W10M", kKnown[] = u"Software\\W10M\\Apps";  // the versions registered so far, by name
@@ -103,22 +111,32 @@ static HRESULT wait(IInspectable* operation) {
     if (s == AsyncStatus::Started) return kNoAnswer;  // its error code says 0 then
     HRESULT hr = E_FAIL; info->get_ErrorCode(&hr); return s == AsyncStatus::Completed ? 0 : hr < 0 ? hr : E_FAIL;
 }
-static HRESULT do_register(IPackageManager* manager, const Text& folder, DeploymentOptions options) {
+static HRESULT do_register_ex(IPackageManager* manager, const Text& folder, DeploymentOptions options, Text* err_out = nullptr) {
     Letters uri; uri << u"file:///"; for (u32 i = 0; i < folder.size(); ++i) uri.add(folder[i] == '\\' ? u'/' : folder[i]);
     uri << u"/AppxManifest.xml"; auto address = ask(statics<IUriRuntimeClassFactory>(u"Windows.Foundation.Uri"), &IUriRuntimeClassFactory::CreateUri, text_of(uri).h);
     auto operation = ask(manager, &IPackageManager::RegisterPackageAsync, address.p, nullptr, options); if (!operation) return E_FAIL;
     HRESULT hr = wait(operation); Ref<IDeploymentResult> result;
-    if (hr < 0 && operation->GetResults(result.out()) >= 0 && result) tell(ask(result, &IDeploymentResult::get_ErrorText));
+    if (hr < 0 && operation->GetResults(result.out()) >= 0 && result) {
+        Text err = ask(result, &IDeploymentResult::get_ErrorText);
+        if (err.size()) tell(err);
+        if (err_out) *err_out = err;
+    }
     return hr;
 }
-static HRESULT do_add_package(IPackageManager* manager, const Text& file) {
+static HRESULT do_register(IPackageManager* manager, const Text& folder, DeploymentOptions options) { return do_register_ex(manager, folder, options, nullptr); }
+static HRESULT do_add_package_ex(IPackageManager* manager, const Text& file, DeploymentOptions options = (DeploymentOptions)0, Text* err_out = nullptr) {
     Letters uri; uri << u"file:///"; for (u32 i = 0; i < file.size(); ++i) uri.add(file[i] == '\\' ? u'/' : file[i]);
     auto address = ask(statics<IUriRuntimeClassFactory>(u"Windows.Foundation.Uri"), &IUriRuntimeClassFactory::CreateUri, text_of(uri).h);
-    auto operation = ask(manager, &IPackageManager::AddPackageAsync, address.p, nullptr, (DeploymentOptions)0); if (!operation) return E_FAIL;
+    auto operation = ask(manager, &IPackageManager::AddPackageAsync, address.p, nullptr, options); if (!operation) return E_FAIL;
     HRESULT hr = wait(operation); Ref<IDeploymentResult> result;
-    if (hr < 0 && operation->GetResults(result.out()) >= 0 && result) tell(ask(result, &IDeploymentResult::get_ErrorText));
+    if (hr < 0 && operation->GetResults(result.out()) >= 0 && result) {
+        Text err = ask(result, &IDeploymentResult::get_ErrorText);
+        if (err.size()) tell(err);
+        if (err_out) *err_out = err;
+    }
     return hr;
 }
+static HRESULT do_add_package(IPackageManager* manager, const Text& file) { return do_add_package_ex(manager, file, (DeploymentOptions)0, nullptr); }
 static void note(const Text& name, const Version& v, const Text& more = Text()) { Text t = text(v) + more; RegSetKeyValueW(kUser, kKnown, name.data(), 1, t.data(), 2 * t.size() + 2); }
 
 // What the image has, and what was done so far.
@@ -281,8 +299,10 @@ static void tiles() {
 }
 // "setup.exe WHAT" as the phone's user; nullptr if it does not start.
 static HANDLE as_user(HANDLE token, void* environment, const char16_t* what) {
-    char16_t self[300], line[320]; u32 n = GetModuleFileNameW(nullptr, self, 300); self[n] = 0;
-    Text command = Text(u"\"") + self + u"\" " + what; memcpy(line, command.data(), 2 * command.size() + 2);
+    char16_t self[300], line[1024]; u32 n = GetModuleFileNameW(nullptr, self, 300); self[n] = 0;
+    Text command = Text(u"\"") + self + u"\" " + what;
+    if (command.size() + 1 > 1024) return nullptr;
+    memcpy(line, command.data(), 2 * command.size() + 2);
     StartupInfo s{}; s.size = sizeof s; ProcessInfo p{};
     // While as many processes run as Android allows, the kernel refuses another one (error 1450): a minute after Start is there they are fewer.
     for (int i = 0; i < 12; ++i) {
@@ -437,6 +457,394 @@ static void upgrade_stubs(HANDLE token, void* environment) {
     }
     number(u"StubsTries", 0);
 }
+// ---- Microsoft Edge ----
+// Native MicrosoftEdge.appx (Flight-signed by Microsoft Development PCA 2014) is present in C:\Programs\CommonFiles\Xaps\.
+// Earlier kernels returned 0 for SystemCodeIntegrityInformation (0x67), so AppPreInstaller rejected it with 0x800B010A.
+// With CODEINTEGRITY_OPTION_FLIGHTING_ENABLED set, register Microsoft.VCLibs.14.00 + MicrosoftEdge.appx once after AppsComplete
+// and set Edge as the default handler for web links on both fresh and existing drives.
+static const char16_t kEdgeAppx[] = u"C:\\Programs\\CommonFiles\\Xaps\\MicrosoftEdge.appx";
+static const char16_t kVcLibs14[] = u"C:\\Programs\\CommonFiles\\Xaps\\Microsoft.VCLibs.14.00.appx";
+enum : u32 { kEdgeOk = 0, kEdgeAdded = 1, kEdgeFailed = 2 };
+static u32 edge() {  // as the phone's user
+    if (!exists(Text(kEdgeAppx))) return kEdgeOk;
+    auto manager = create<IPackageManager>(u"Windows.Management.Deployment.PackageManager"); if (!manager) return kEdgeFailed;
+    auto all = ask(manager, &IPackageManager::FindPackagesByUserSecurityIdNamePublisher, Text().h, Text(u"Microsoft.MicrosoftEdge").h, Text(kMicrosoft).h);
+    auto it = all ? ask(all, &IIterable<IPackage*>::First) : nullptr;
+    bool has = false;
+    if (!it || it->get_HasCurrent(&has) < 0) return kEdgeFailed;
+    if (has) return kEdgeOk;
+    if (exists(Text(kVcLibs14))) {
+        HRESULT dep_hr = do_add_package(manager, Text(kVcLibs14));
+        if (dep_hr < 0 && dep_hr != (HRESULT)0x80073D06) tell(u"Edge dependency VCLibs 14 gave " + hex((u32)dep_hr));
+    }
+    HRESULT hr = E_FAIL;
+    for (int i = 0; i < 2 && hr < 0 && hr != kNoAnswer; ++i) {
+        hr = do_add_package(manager, Text(kEdgeAppx));
+        tell(Text(u"Microsoft Edge ") + (hr < 0 ? u"is not registered: " + hex((u32)hr) : Text(u"is registered")));
+    }
+    return hr >= 0 ? kEdgeAdded : kEdgeFailed;
+}
+static void set_edge_default() {
+    static const char16_t kDef[] = u"SOFTWARE\\Microsoft\\DefaultApplications";
+    static const char16_t kFamily[] = u"Microsoft.MicrosoftEdge_8wekyb3d8bbwe";
+    for (const char16_t* k : {u"http", u"https", u".htm", u".html", u".pdf"})
+        RegSetKeyValueW(kMachine, kDef, k, 1 /*REG_SZ*/, kFamily, sizeof kFamily);
+}
+static void install_edge(HANDLE token, void* environment) {
+    if (number(u"EdgeInstalled") || !exists(Text(kEdgeAppx))) return;
+    HANDLE child = as_user(token, environment, u"edge"); if (!child) return;
+    u32 result = kEdgeFailed;
+    if (WaitForSingleObject(child, 300000) || !GetExitCodeProcess(child, &result)) result = kEdgeFailed;
+    CloseHandle(child);
+    if (result == kEdgeAdded) {
+        close_tiles();
+        set_edge_default();
+        number(u"EdgeTries", 0);
+        number(u"EdgeInstalled", 1);
+        return;
+    }
+    if (result == kEdgeOk) {
+        number(u"EdgeTries", 0);
+        number(u"EdgeInstalled", 1);
+        return;
+    }
+    void* k = tiles_key(); u32 seen = 0, size = 4, one = 1;
+    if (k) { RegGetValueW(k, nullptr, u"EdgeChecked", 0x10, nullptr, &seen, &size); RegSetValueExW(k, u"EdgeChecked", 0, 4, &one, 4); RegCloseKey(k); }
+    u32 tries = number(u"EdgeTries") + !seen; number(u"EdgeTries", tries);
+    log(Text(u"MICROSOFT EDGE WAS NOT REGISTERED, start ") + Text::of(tries));
+    if (tries >= 3) { number(u"EdgeTries", 0); number(u"EdgeInstalled", 1); }
+}
+
+// ---- universal sideload queue (APPX / APPXBUNDLE / MSIX / MSIXBUNDLE / XAP / CER) ----
+// Android stages packages into C:\Data\Programs\W10MSideload\ and drops key=value .job files into Queue\.
+// Status is written atomically to Status\<id>.txt so Android (and the Web Portal) can show live progress.
+static const char16_t kSideloadRoot[] = u"C:\\Data\\Programs\\W10MSideload";
+static const char16_t kSideloadQueue[] = u"C:\\Data\\Programs\\W10MSideload\\Queue";
+static const char16_t kSideloadStatus[] = u"C:\\Data\\Programs\\W10MSideload\\Status";
+
+struct InstallJob {
+    Text id, mode, file, loose, deps, loose_deps, cert, pkg_name, pkg_publisher, product_id;
+};
+static Text sanitize_line(const Text& s) {
+    Letters l; l.reserve(s.size());
+    for (u32 i = 0; i < s.size(); ++i) {
+        char16_t c = s[i];
+        l.add((c == '\r' || c == '\n') ? u' ' : c);
+    }
+    return text_of(l);
+}
+static void write_job_status(const Text& id, const char16_t* state, const char16_t* step, HRESULT hr, const char16_t* method, const Text& message) {
+    if (!id.size()) return;
+    CreateDirectoryW(kSideloadRoot, nullptr);
+    CreateDirectoryW(kSideloadStatus, nullptr);
+    Text body = Text(u"state=") + state + u"\nstep=" + step + u"\nhr=0x" + hex((u32)hr) + u"\nmethod=" + method + u"\nmessage=" + sanitize_line(message) + u"\n";
+    auto b = utf8(body);
+    write_file(Text(kSideloadStatus) + u"\\" + id + u".txt", b.p, b.n);
+}
+static bool read_job(const Text& path, InstallJob& j) {
+    List<u8> raw; if (!read_file(path, raw)) return false;
+    Text txt = from_utf8(raw.p, raw.n);
+    u32 pos = 0, n = txt.size();
+    while (pos < n) {
+        int nl = txt.find(u"\n", pos);
+        u32 end = nl < 0 ? n : (u32)nl;
+        Text line = txt.mid(pos, end - pos);
+        if (line.size() && line[line.size() - 1] == '\r') line = line.mid(0, line.size() - 1);
+        pos = nl < 0 ? n : (u32)nl + 1;
+        int eq = line.find(u"=");
+        if (eq <= 0) continue;
+        Text k = line.mid(0, (u32)eq), v = line.mid((u32)eq + 1);
+        if (k == u"id") j.id = v;
+        else if (k == u"mode") j.mode = v;
+        else if (k == u"file") j.file = v;
+        else if (k == u"loose") j.loose = v;
+        else if (k == u"deps") j.deps = v;
+        else if (k == u"loose_deps") j.loose_deps = v;
+        else if (k == u"cert") j.cert = v;
+        else if (k == u"pkg_name") j.pkg_name = v;
+        else if (k == u"pkg_publisher") j.pkg_publisher = v;
+        else if (k == u"product_id") j.product_id = v;
+    }
+    return j.id.size() > 0;
+}
+static void split_pipe(const Text& s, List<Text>& out) {
+    u32 pos = 0, n = s.size();
+    while (pos < n) {
+        int sep = s.find(u"|", pos);
+        u32 end = sep < 0 ? n : (u32)sep;
+        if (end > pos) out.add(s.mid(pos, end - pos));
+        pos = sep < 0 ? n : (u32)sep + 1;
+    }
+}
+static void ensure_sideload_unlocked() {
+    static const char16_t kUnlock[] = u"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AppModelUnlock";
+    u32 one = 1, max_apps = 0x7FFFFFFF;
+    RegSetKeyValueW(kMachine, kUnlock, u"AllowDevelopmentWithoutDevLicense", 4, &one, 4);
+    RegSetKeyValueW(kMachine, kUnlock, u"AllowAllTrustedApps", 4, &one, 4);
+    RegSetKeyValueW(kMachine, u"SOFTWARE\\Microsoft\\DeviceReg\\Install", u"MaxUnsignedApp", 4, &max_apps, 4);
+}
+static HRESULT install_cert_file(const Text& path, Text& err) {
+    List<u8> raw;
+    if (!read_file(path, raw) || !raw.n) { err = u"Could not read certificate file"; return (HRESULT)0x80070002; }
+    List<u8> der;
+    const u8* cert_bytes = raw.p;
+    u32 cert_len = raw.n;
+    // Detect PEM/Base64 text certificates and decode to DER.
+    Text maybe = from_utf8(raw.p, min(raw.n, (u32)65536));
+    if (maybe.find(u"-----BEGIN") >= 0) {
+        u32 need_len = 0;
+        if (CryptStringToBinaryW(maybe.data(), maybe.size(), 7 /*CRYPT_STRING_ANY*/, nullptr, &need_len, nullptr, nullptr) && need_len > 0) {
+            der.reserve(need_len);
+            if (CryptStringToBinaryW(maybe.data(), maybe.size(), 7, der.p, &need_len, nullptr, nullptr)) {
+                der.n = need_len;
+                cert_bytes = der.p;
+                cert_len = der.n;
+            }
+        }
+    }
+    bool added_any = false;
+    u32 last_err = 0;
+    for (const char16_t* store_name : {u"Root", u"TrustedPeople"}) {
+        void* store = CertOpenStore((const char*)10 /*CERT_STORE_PROV_SYSTEM_W*/, 0, nullptr, 0x00020000 /*LOCAL_MACHINE*/, store_name);
+        if (!store) { last_err = GetLastError(); continue; }
+        if (CertAddEncodedCertificateToStore(store, 0x00010001 /*X509 | PKCS7*/, cert_bytes, cert_len, 3 /*REPLACE_EXISTING*/, nullptr)) added_any = true;
+        else last_err = GetLastError();
+        CertCloseStore(store, 0);
+    }
+    if (!added_any) {
+        err = u"CertAddEncodedCertificateToStore failed, win32 error " + Text::of(last_err);
+        return last_err ? (HRESULT)(0x80070000u | (last_err & 0xFFFFu)) : E_FAIL;
+    }
+    return 0;
+}
+static Text xml_escape(const Text& s) {
+    Letters l; l.reserve(s.size() + 8);
+    for (u32 i = 0; i < s.size(); ++i) {
+        char16_t c = s[i];
+        if (c == '&') l << u"&amp;";
+        else if (c == '<') l << u"&lt;";
+        else if (c == '>') l << u"&gt;";
+        else if (c == '"') l << u"&quot;";
+        else l.add(c);
+    }
+    return text_of(l);
+}
+static HRESULT install_xap_csp(const Text& file, const Text& product_id, Text& err) {
+    Text pid = product_id.size() ? product_id : Text(u"{00000000-0000-0000-0000-000000000000}");
+    if (pid.size() && pid[0] != '{') pid = Text(u"{") + pid + u"}";
+    Text xml = Text(u"<wap-provisioningdoc><characteristic type=\"AppInstall\"><characteristic type=\"XapPackage\">")
+        + u"<parm name=\"ProductID\" value=\"" + xml_escape(pid) + u"\"/>"
+        + u"<parm name=\"XapPath\" value=\"" + xml_escape(file) + u"\"/>"
+        + u"<parm name=\"InstanceID\" value=\"{00000000-0000-0000-0000-000000000000}\"/>"
+        + u"<parm name=\"PayloadID\" value=\"{00000000-0000-0000-0000-000000000000}\"/>"
+        + u"</characteristic></characteristic></wap-provisioningdoc>";
+    char16_t* out = nullptr;
+    HRESULT hr = DMProcessConfigXML(xml.data(), 1 /*CFGFLAG_PROCESS*/, &out);
+    if (hr < 0) err = Text(u"DMProcessConfigXML XapPackage failed: 0x") + hex((u32)hr);
+    log(Text(u"XAP CSP ") + file + u" -> " + hex((u32)hr));
+    return hr;
+}
+static void remove_existing_package(IPackageManager* manager, const Text& pkg_name, const Text& pkg_publisher) {
+    if (!pkg_name.size()) return;
+    if (pkg_publisher.size()) {
+        auto all = ask(manager, &IPackageManager::FindPackagesByUserSecurityIdNamePublisher, Text().h, pkg_name.h, pkg_publisher.h);
+        auto it = all ? ask(all, &IIterable<IPackage*>::First) : nullptr;
+        bool has = false;
+        if (it && it->get_HasCurrent(&has) >= 0) {
+            for (; has; it->MoveNext(&has)) {
+                auto pkg = ask(it, &IIterator<IPackage*>::get_Current);
+                auto id = pkg ? ask(pkg, &IPackage::get_Id) : Ref<IPackageId>();
+                if (!id) continue;
+                Text full = ask(id, &IPackageId::get_FullName);
+                if (full.size()) {
+                    HRESULT r = wait(ask(manager, &IPackageManager::RemovePackageAsync, full.h));
+                    tell(Text(u"removed conflicting ") + full + u": " + hex((u32)r));
+                }
+            }
+            return;
+        }
+    }
+    // Publisher changed (e.g. Store -> unsigned/debug): scan user packages by Name.
+    auto all = ask(manager, &IPackageManager::FindPackagesByUserSecurityId, Text().h);
+    auto it = all ? ask(all, &IIterable<IPackage*>::First) : nullptr;
+    bool has = false;
+    Text want = pkg_name.lower();
+    if (it && it->get_HasCurrent(&has) >= 0) {
+        for (; has; it->MoveNext(&has)) {
+            auto pkg = ask(it, &IIterator<IPackage*>::get_Current);
+            auto id = pkg ? ask(pkg, &IPackage::get_Id) : Ref<IPackageId>();
+            if (!id) continue;
+            if (ask(id, &IPackageId::get_Name).lower() == want) {
+                Text full = ask(id, &IPackageId::get_FullName);
+                if (full.size()) {
+                    HRESULT r = wait(ask(manager, &IPackageManager::RemovePackageAsync, full.h));
+                    tell(Text(u"removed existing ") + full + u": " + hex((u32)r));
+                }
+            }
+        }
+    }
+}
+static bool is_conflict_hr(HRESULT hr) {
+    return hr == (HRESULT)0x80073D06 || hr == (HRESULT)0x80073CFB || hr == (HRESULT)0x80073CFF || hr == (HRESULT)0x80073CF6;
+}
+static u32 install_user_job(const Text& job_path) {  // returns 0=ok, 1=failed, 2=xap_needs_csp
+    InstallJob j;
+    if (!read_job(job_path, j)) return 1;
+    auto manager = create<IPackageManager>(u"Windows.Management.Deployment.PackageManager");
+    if (!manager) {
+        write_job_status(j.id, u"error", u"init", E_FAIL, u"none", u"Could not create PackageManager");
+        return 1;
+    }
+    const DeploymentOptions kForce = DeploymentOptions::ForceApplicationShutdown;
+    const DeploymentOptions kDevForce = (DeploymentOptions)((u32)DeploymentOptions::DevelopmentMode | (u32)DeploymentOptions::ForceApplicationShutdown);
+    // 1. Install any declared dependency packages first.
+    List<Text> dep_files, dep_dirs;
+    split_pipe(j.deps, dep_files);
+    split_pipe(j.loose_deps, dep_dirs);
+    if (dep_files.n || dep_dirs.n) {
+        write_job_status(j.id, u"running", u"installing_deps", 0, u"deps", u"Installing dependency frameworks");
+        for (const Text& df : dep_files) {
+            if (!exists(df)) continue;
+            Text derr;
+            HRESULT dhr = do_add_package_ex(manager, df, (DeploymentOptions)0, &derr);
+            tell(Text(u"dep ") + df + u" -> " + hex((u32)dhr));
+        }
+        for (const Text& dd : dep_dirs) {
+            if (!exists(dd + u"\\AppxManifest.xml")) continue;
+            Text derr;
+            HRESULT dhr = do_register_ex(manager, dd, DeploymentOptions::DevelopmentMode, &derr);
+            tell(Text(u"loose dep ") + dd + u" -> " + hex((u32)dhr));
+        }
+    }
+    Text err;
+    // 2. XAP package: try PackageManager first, signal parent to try DMProcessConfigXML CSP if needed.
+    if (j.mode == u"xap") {
+        write_job_status(j.id, u"running", u"installing_xap", 0, u"xap_pm", u"Installing XAP via PackageManager");
+        HRESULT hr = do_add_package_ex(manager, j.file, kForce, &err);
+        if (hr >= 0) {
+            write_job_status(j.id, u"done", u"done", 0, u"xap_pm", u"Installed");
+            return 0;
+        }
+        write_job_status(j.id, u"running", u"installing_xap", hr, u"xap_csp", err.size() ? err : Text(u"Retrying via XAP CSP"));
+        return 2;
+    }
+    // 3. Direct loose registration (unsigned / MSIX / clamped MinVersion / dev build).
+    if (j.mode == u"loose" && j.loose.size()) {
+        write_job_status(j.id, u"running", u"installing_loose", 0, u"loose", u"Registering unpacked package in developer mode");
+        HRESULT hr = do_register_ex(manager, j.loose, kDevForce, &err);
+        if (hr < 0 && is_conflict_hr(hr) && j.pkg_name.size()) {
+            remove_existing_package(manager, j.pkg_name, j.pkg_publisher);
+            err = Text();
+            hr = do_register_ex(manager, j.loose, kDevForce, &err);
+        }
+        if (hr >= 0) {
+            write_job_status(j.id, u"done", u"done", 0, u"loose", u"Installed");
+            return 0;
+        }
+        write_job_status(j.id, u"error", u"installing_loose", hr, u"loose", err.size() ? err : u"RegisterPackageAsync failed: 0x" + hex((u32)hr));
+        return 1;
+    }
+    // 4. Auto / Package mode: try AddPackageAsync first, then conflict-replace, then loose DevelopmentMode fallback.
+    HRESULT hr = E_FAIL;
+    if (j.file.size() && exists(j.file)) {
+        write_job_status(j.id, u"running", u"installing_package", 0, u"package", u"Installing package");
+        hr = do_add_package_ex(manager, j.file, kForce, &err);
+        if (hr < 0 && is_conflict_hr(hr) && j.pkg_name.size()) {
+            remove_existing_package(manager, j.pkg_name, j.pkg_publisher);
+            err = Text();
+            hr = do_add_package_ex(manager, j.file, kForce, &err);
+        }
+        if (hr >= 0) {
+            write_job_status(j.id, u"done", u"done", 0, u"package", u"Installed");
+            return 0;
+        }
+    }
+    if (j.loose.size() && exists(j.loose + u"\\AppxManifest.xml")) {
+        Text pkg_err = err;
+        write_job_status(j.id, u"running", u"installing_loose", hr, u"loose", u"Signed install failed, falling back to developer-mode registration");
+        err = Text();
+        hr = do_register_ex(manager, j.loose, kDevForce, &err);
+        if (hr < 0 && is_conflict_hr(hr) && j.pkg_name.size()) {
+            remove_existing_package(manager, j.pkg_name, j.pkg_publisher);
+            err = Text();
+            hr = do_register_ex(manager, j.loose, kDevForce, &err);
+        }
+        if (hr >= 0) {
+            write_job_status(j.id, u"done", u"done", 0, u"loose", u"Installed (developer mode)");
+            return 0;
+        }
+        if (!err.size()) err = pkg_err;
+    }
+    write_job_status(j.id, u"error", u"installing_package", hr, u"package", err.size() ? err : u"Installation failed: 0x" + hex((u32)hr));
+    return 1;
+}
+static bool has_queued_jobs() {
+    FindData f; HANDLE h = FindFirstFileW((Text(kSideloadQueue) + u"\\*.job").data(), &f);
+    if (h == (HANDLE)-1) return false;
+    FindClose(h);
+    return true;
+}
+static void process_install_queue(HANDLE token, void* environment) {
+    if (!has_queued_jobs()) return;
+    HANDLE mtx = CreateMutexW(nullptr, 0, u"Local\\W10MInstallQueue");
+    if (mtx) WaitForSingleObject(mtx, 120000);
+    List<Text> jobs;
+    FindData f; HANDLE h = FindFirstFileW((Text(kSideloadQueue) + u"\\*.job").data(), &f);
+    if (h != (HANDLE)-1) {
+        do {
+            if (!(f.attributes & 0x10)) jobs.add(Text(kSideloadQueue) + u"\\" + f.name);
+        } while (FindNextFileW(h, &f));
+        FindClose(h);
+    }
+    if (jobs.n) ensure_sideload_unlocked();
+    bool any_installed = false;
+    for (const Text& job_path : jobs) {
+        InstallJob j;
+        if (!read_job(job_path, j)) { DeleteFileW(job_path.data()); continue; }
+        log(Text(u"sideload job ") + j.id + u" mode=" + j.mode);
+        // Install certificate as SYSTEM if this is a cert job or carries a sidecar cert.
+        if (j.cert.size() && exists(j.cert)) {
+            write_job_status(j.id, u"running", u"installing_cert", 0, u"cert", u"Installing certificate to Trusted Root");
+            Text cerr;
+            HRESULT chr = install_cert_file(j.cert, cerr);
+            if (j.mode == u"cert") {
+                write_job_status(j.id, chr >= 0 ? u"done" : u"error", u"done", chr, u"cert", chr >= 0 ? Text(u"Certificate installed") : cerr);
+                DeleteFileW(job_path.data());
+                continue;
+            }
+            if (chr < 0) log(Text(u"sidecar cert failed: ") + cerr);
+        } else if (j.mode == u"cert") {
+            write_job_status(j.id, u"error", u"installing_cert", (HRESULT)0x80070002, u"cert", u"Certificate file not found");
+            DeleteFileW(job_path.data());
+            continue;
+        }
+        // Run PackageManager step as the phone's user.
+        Text arg = Text(u"install-user \"") + job_path + u"\"";
+        HANDLE child = as_user(token, environment, arg.data());
+        u32 code = 1;
+        if (child) {
+            if (WaitForSingleObject(child, 300000) || !GetExitCodeProcess(child, &code)) code = 1;
+            CloseHandle(child);
+        } else {
+            write_job_status(j.id, u"error", u"init", E_FAIL, u"none", u"Could not start installer in user session");
+        }
+        if (code == 2 && j.mode == u"xap") {
+            // Fallback to AppInstallCSP XapPackage as SYSTEM.
+            Text xerr;
+            HRESULT xhr = install_xap_csp(j.file, j.product_id, xerr);
+            if (xhr >= 0) {
+                write_job_status(j.id, u"done", u"done", 0, u"xap_csp", u"Installed (XAP CSP)");
+                code = 0;
+            } else {
+                write_job_status(j.id, u"error", u"installing_xap", xhr, u"xap_csp", xerr);
+            }
+        }
+        if (code == 0) any_installed = true;
+        DeleteFileW(job_path.data());
+    }
+    if (any_installed) close_tiles();
+    if (mtx) { ReleaseMutex(mtx); CloseHandle(mtx); }
+}
 // ---- cameras ----
 // Apps find a camera's pictures (MediaCapture.FrameSources) in a list that only Windows' service FrameServer writes, when it starts.
 // It is started by the first program that reaches a camera through it; ours are reached directly (kernel, camera_registry()), so on a
@@ -475,12 +883,16 @@ static void service_main(u32, char16_t**) {
     for (int i = 0; i < 120 && UMgrGetSessionActiveShellUserToken(0, &token) < 0; ++i) Sleep(5000);  // until the user is there
     void *user = nullptr, *environment = nullptr; if (token) CreateEnvironmentBlock(&environment, token, 0);
     if (token && !number(u"AppsComplete") && !windows_is_busy()) check_windows_apps(token, environment);
-    if (token && number(u"AppsComplete") && !windows_is_busy()) upgrade_stubs(token, environment);
+    if (token && number(u"AppsComplete") && !windows_is_busy()) {
+        upgrade_stubs(token, environment);
+        install_edge(token, environment);
+    }
     bool work = false;
     if (token && ImpersonateLoggedOnUser(token)) { bool open = !RegOpenCurrentUser(0x20019 /*KEY_READ*/, &user); RevertToSelf(); if (open) { done(user, list); work = image.n || list.n; RegCloseKey(user); } }
     // An updated drive may have all our apps already but no switch any more, because it came with its former image.
     bool todo = work && something_to_do(image, list), mode = work && image.n && (todo || !number(kModeNote));
     if ((todo || mode) && number(u"AppsComplete") && !windows_is_busy() && (!mode || developer_mode()) && todo) if (HANDLE child = as_user(token, environment, u"update")) CloseHandle(child);
+    if (token && number(u"AppsComplete") && !windows_is_busy()) process_install_queue(token, environment);
     if (token) CloseHandle(token);
     if (!listed) cameras(6);
     report(1);
@@ -490,15 +902,35 @@ extern "C" void start() {
     if (quoted) { do ++p; while (*p && *p != '"'); if (*p) ++p; } else while (*p && *p != ' ') ++p;
     while (*p == ' ') ++p;
     if (!*p) { struct { const char16_t* name; void (*run)(u32, char16_t**); } table[2] = {{u"W10MApps", service_main}, {nullptr, nullptr}}; ExitProcess(!StartServiceCtrlDispatcherW(table)); }
+    Text cmd(p);
+    if (cmd == u"install-queue") {
+        HANDLE token = nullptr;
+        for (int i = 0; i < 60 && UMgrGetSessionActiveShellUserToken(0, &token) < 0; ++i) Sleep(1000);
+        void* environment = nullptr;
+        if (token) {
+            CreateEnvironmentBlock(&environment, token, 0);
+            process_install_queue(token, environment);
+            CloseHandle(token);
+        }
+        ExitProcess(token ? 0 : 1);
+    }
     need(RoInitialize(1));
-    if (Text(p) == u"update" || Text(p) == u"windows" || Text(p) == u"stubs") {
+    if (cmd == u"update" || cmd == u"windows" || cmd == u"stubs" || cmd == u"edge") {
         also_say = [](const Text& t) { static char16_t path[300]; if (!*path) ExpandEnvironmentStringsW(u"%LOCALAPPDATA%\\W10MApps.txt", path, 300); append_line(path, t); };
-        if (Text(p) == u"windows") ExitProcess(inbox());
-        if (Text(p) == u"stubs") ExitProcess(stubs());
+        if (cmd == u"windows") ExitProcess(inbox());
+        if (cmd == u"stubs") ExitProcess(stubs());
+        if (cmd == u"edge") ExitProcess(edge());
         update(); ExitProcess(0);
     }
+    if (cmd.starts(u"install-user ")) {
+        also_say = [](const Text& t) { static char16_t path[300]; if (!*path) ExpandEnvironmentStringsW(u"%LOCALAPPDATA%\\W10MApps.txt", path, 300); append_line(path, t); };
+        Text jp = cmd.mid(13);
+        while (jp.size() && jp[0] == ' ') jp = jp.mid(1);
+        if (jp.size() >= 2 && jp[0] == '"' && jp[jp.size() - 1] == '"') jp = jp.mid(1, jp.size() - 2);
+        ExitProcess(install_user_job(jp));
+    }
     console = true;
-    List<App> image; there(image); App* a = find(image, Text(p)); if (!a) { tell(Text(u"no such folder here: ") + p); ExitProcess(2); }
+    List<App> image; there(image); App* a = find(image, cmd); if (!a) { tell(Text(u"no such folder here: ") + p); ExitProcess(2); }
     HRESULT hr = do_register(create<IPackageManager>(u"Windows.Management.Deployment.PackageManager"), a->folder, (DeploymentOptions)(1 | 2)); if (hr >= 0) note(a->name, a->version);
     tell(u"result " + hex((u32)hr)); ExitProcess(hr < 0);
 }
