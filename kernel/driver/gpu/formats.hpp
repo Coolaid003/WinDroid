@@ -15,7 +15,7 @@ struct Format {
     uint8_t bytes = 0;                     // of a texel or block
     uint8_t type = 0;                      // to shaders: 0 float, 1 unsigned, 2 signed
     uint8_t block = 1;
-    uint8_t view = 0;                      // 1: alpha reads as one; 2: the depth, 3: the stencil of a depth buffer; 4: A8 via R8
+    uint8_t view = 0;                      // 1: alpha reads as one; 2: the depth, 3: the stencil of a depth buffer; 4: an A8 that is an R8
     uint8_t decode = 0;                    // 6 and 7: BC6H and BC7, unpacked on their way
 };
 

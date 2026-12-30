@@ -285,60 +285,50 @@ std::mutex g_arena_mu;
 Arena g_arenas[1024];
 std::atomic<u32> g_arena_count{0};
 
+// Gives back what an arena has got so far, and says why there is none.
+int no_arena(const Arena& a, int fd, const char* what, int why) {
+    log("[gpu] no arena of %llu MB: %s (%d)", static_cast<unsigned long long>(a.size >> 20), what, why);
+    if (a.memory) vkFreeMemory(g_dev, a.memory, nullptr);  // and with it where it is mapped
+    if (a.buffer) vkDestroyBuffer(g_dev, a.buffer, nullptr);
+    if (a.gpu && a.map) munmap(a.map, a.size);
+    if (fd >= 0) close(fd);
+    return -1;
+}
+int keep_arena(const Arena& a, int fd) {
+    std::lock_guard lk(g_arena_mu);
+    u32 n = g_arena_count;
+    if (n >= std::size(g_arenas) - 1) return no_arena(a, fd, "there are too many", int(n));
+    g_arenas[n + 1] = a;  // number 0 is none
+    g_arena_count = n + 1;
+    return fd;
+}
+
 int make_copied_arena(const ArenaRequest& q) {
     Arena a{};
     a.size = q.size, a.back = q.kind == Readback;
     int fd = int(syscall(SYS_memfd_create, "arena", MFD_CLOEXEC));
-    if (fd < 0 || ftruncate(fd, off_t(q.size))) {
-        if (fd >= 0) close(fd);
-        return -1;
-    }
+    if (fd < 0 || ftruncate(fd, off_t(q.size))) return no_arena(a, fd, "memory for both", errno);
     void* m = mmap(nullptr, q.size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    if (m == MAP_FAILED) {
-        close(fd);
-        return -1;
-    }
+    if (m == MAP_FAILED) return no_arena(a, fd, "memory for both, mapped", errno);
     a.map = static_cast<u8*>(m);
+    a.gpu = a.map;  // until the GPU's is mapped: this one is not the GPU's
     VkBufferCreateInfo bc{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, nullptr, 0, q.size, 0x1FF};
-    if (vkCreateBuffer(g_dev, &bc, nullptr, &a.buffer)) {
-        munmap(m, q.size);
-        close(fd);
-        return -1;
-    }
+    if (VkResult r = vkCreateBuffer(g_dev, &bc, nullptr, &a.buffer)) return no_arena(a, fd, "a buffer", r);
     VkMemoryRequirements r;
     vkGetBufferMemoryRequirements(g_dev, a.buffer, &r);
     u32 t = UINT32_MAX;
     if (a.back) t = find_memory_type(r.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
     if (t == UINT32_MAX) t = find_memory_type(r.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     if (t == UINT32_MAX) t = find_memory_type(r.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-    if (t == UINT32_MAX) {
-        vkDestroyBuffer(g_dev, a.buffer, nullptr);
-        munmap(m, q.size);
-        close(fd);
-        return -1;
-    }
+    if (t == UINT32_MAX) return no_arena(a, fd, "a kind of memory that both can use", int(r.memoryTypeBits));
     a.cached = !(g_memory.memoryTypes[t].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     VkMemoryAllocateInfo ma{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, r.size, t};
-    if (vkAllocateMemory(g_dev, &ma, nullptr, &a.memory)) {
-        vkDestroyBuffer(g_dev, a.buffer, nullptr);
-        munmap(m, q.size);
-        close(fd);
-        return -1;
-    }
-    VK(vkBindBufferMemory(g_dev, a.buffer, a.memory, 0));
-    VK(vkMapMemory(g_dev, a.memory, 0, VK_WHOLE_SIZE, 0, reinterpret_cast<void**>(&a.gpu)));
-    std::lock_guard lk(g_arena_mu);
-    u32 n = g_arena_count;
-    if (n >= std::size(g_arenas) - 1) {
-        vkFreeMemory(g_dev, a.memory, nullptr);
-        vkDestroyBuffer(g_dev, a.buffer, nullptr);
-        munmap(m, q.size);
-        close(fd);
-        return -1;
-    }
-    g_arenas[n + 1] = a;
-    g_arena_count = n + 1;
-    return fd;
+    if (VkResult e = vkAllocateMemory(g_dev, &ma, nullptr, &a.memory)) return no_arena(a, fd, "the GPU's memory", e);
+    void* gpu = nullptr;
+    if (VkResult e = vkBindBufferMemory(g_dev, a.buffer, a.memory, 0)) return no_arena(a, fd, "the GPU's memory, bound", e);
+    if (VkResult e = vkMapMemory(g_dev, a.memory, 0, VK_WHOLE_SIZE, 0, &gpu)) return no_arena(a, fd, "the GPU's memory, mapped", e);
+    a.gpu = static_cast<u8*>(gpu);
+    return keep_arena(a, fd);
 }
 
 int make_arena(const ArenaRequest& q) {
@@ -355,61 +345,31 @@ int make_arena(const ArenaRequest& q) {
     VkExternalBufferProperties ebp{VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES};
     vkGetPhysicalDeviceExternalBufferProperties(g_physical, &ebi, &ebp);
     const auto ef = ebp.externalMemoryProperties.externalMemoryFeatures;
-    if (!(ef & VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT)) return -1;
-    const bool dedicated = (ef & VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT) != 0;
+    if (!(ef & VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT)) return no_arena(a, -1, "the GPU exports no such buffer", int(ef));
 
     VkExternalMemoryBufferCreateInfo xb{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO, nullptr, kFd};
     VkBufferCreateInfo bc{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, &xb, 0, q.size, usage};
-    if (vkCreateBuffer(g_dev, &bc, nullptr, &a.buffer)) return -1;
+    if (VkResult e = vkCreateBuffer(g_dev, &bc, nullptr, &a.buffer)) return no_arena(a, -1, "a buffer", e);
     VkMemoryRequirements r;
     vkGetBufferMemoryRequirements(g_dev, a.buffer, &r);
-    u32 t = UINT32_MAX;
-    if (readback) {
-        t = find_memory_type(r.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
-        if (t == UINT32_MAX) t = find_memory_type(r.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    } else {
-        t = find_memory_type(r.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
-        if (t == UINT32_MAX) t = find_memory_type(r.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    }
-    if (t == UINT32_MAX) t = find_memory_type(r.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-    if (t == UINT32_MAX) {
-        vkDestroyBuffer(g_dev, a.buffer, nullptr);
-        return -1;
-    }
+    constexpr u32 kSeen = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, kSame = kSeen | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, kCached = VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+    u32 t = readback ? find_memory_type(r.memoryTypeBits, kSeen | kCached) : find_memory_type(r.memoryTypeBits, kSame, kCached);
+    if (t == UINT32_MAX) t = find_memory_type(r.memoryTypeBits, kSame);
+    if (t == UINT32_MAX) t = find_memory_type(r.memoryTypeBits, kSeen);
+    if (t == UINT32_MAX) return no_arena(a, -1, "a kind of memory that both can use", int(r.memoryTypeBits));
     a.cached = !(g_memory.memoryTypes[t].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     VkMemoryDedicatedAllocateInfo da{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, nullptr, VK_NULL_HANDLE, a.buffer};
-    VkExportMemoryAllocateInfo xa{VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO, dedicated ? &da : nullptr, kFd};
+    VkExportMemoryAllocateInfo xa{VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO, ef & VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT ? &da : nullptr, kFd};
     VkMemoryAllocateInfo ma{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &xa, r.size, t};
-    int fd = -1;
-    if (vkAllocateMemory(g_dev, &ma, nullptr, &a.memory) != VK_SUCCESS) {
-        vkDestroyBuffer(g_dev, a.buffer, nullptr);
-        return -1;
-    }
-    if (vkBindBufferMemory(g_dev, a.buffer, a.memory, 0) != VK_SUCCESS ||
-        vkMapMemory(g_dev, a.memory, 0, VK_WHOLE_SIZE, 0, reinterpret_cast<void**>(&a.map)) != VK_SUCCESS) {
-        vkFreeMemory(g_dev, a.memory, nullptr);
-        vkDestroyBuffer(g_dev, a.buffer, nullptr);
-        return -1;
-    }
+    if (VkResult e = vkAllocateMemory(g_dev, &ma, nullptr, &a.memory)) return no_arena(a, -1, "the GPU's memory", e);
+    void* map = nullptr;
+    if (VkResult e = vkBindBufferMemory(g_dev, a.buffer, a.memory, 0)) return no_arena(a, -1, "the GPU's memory, bound", e);
+    if (VkResult e = vkMapMemory(g_dev, a.memory, 0, VK_WHOLE_SIZE, 0, &map)) return no_arena(a, -1, "the GPU's memory, mapped", e);
+    a.map = static_cast<u8*>(map);
     VkMemoryGetFdInfoKHR gi{VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR, nullptr, a.memory, kFd};
-    if (p_fd(g_dev, &gi, &fd) != VK_SUCCESS || fd < 0) {
-        vkUnmapMemory(g_dev, a.memory);
-        vkFreeMemory(g_dev, a.memory, nullptr);
-        vkDestroyBuffer(g_dev, a.buffer, nullptr);
-        return -1;
-    }
-    std::lock_guard lk(g_arena_mu);
-    u32 n = g_arena_count;
-    if (n >= std::size(g_arenas) - 1) {
-        close(fd);
-        vkUnmapMemory(g_dev, a.memory);
-        vkFreeMemory(g_dev, a.memory, nullptr);
-        vkDestroyBuffer(g_dev, a.buffer, nullptr);
-        return -1;
-    }
-    g_arenas[n + 1] = a;  // number 0 is none
-    g_arena_count = n + 1;
-    return fd;
+    int fd = -1;
+    if (VkResult e = p_fd(g_dev, &gi, &fd); e || fd < 0) return no_arena(a, -1, "the GPU's memory, exported", e);
+    return keep_arena(a, fd);
 }
 
 // The kernel's requests, on a thread of their own: whoever asks is about to write to that memory.
@@ -855,56 +815,80 @@ struct BytesHash {
     size_t operator()(const Bytes& k) const { return hash(k.b.data(), k.b.size()); }
 };
 VkPipelineCache g_cache;
+
+// What the driver has compiled is kept in a file for the next time, one for all programs: the first pictures of a program
+// that has been started before do not wait for the compiler. The file only saves time. One that is damaged, or from another
+// GPU or version of its driver, is not shown to the driver at all.
+struct CacheFile {
+    char magic[8];
+    u64 size, sum;  // of what follows, which is the driver's
+};
+constexpr char kCacheMagic[8] = {'P', 'N', 'T', 'P', 'I', 'P', 'E', '1'};
+constexpr u64 kCacheLimit = 16u << 20;
 u32 g_pipelines_built = 0, g_pipelines_saved = 0;
+u64 g_cache_sum = 0;  // of the file as this process knows it
 
 std::string pipeline_cache_path() {
     const char* tmp = getenv("TMPDIR");
-    if (!tmp || !*tmp) return {};
-    return std::string(tmp) + "/pntgpu.vkcache";
+    return tmp && *tmp ? std::string(tmp) + "/pntgpu.vkcache" : std::string();
 }
 
+std::vector<u8> read_pipeline_cache(u64& sum) {
+    const std::string path = pipeline_cache_path();
+    FILE* f = path.empty() ? nullptr : fopen(path.c_str(), "rbe");
+    if (!f) return {};
+    CacheFile h;
+    std::vector<u8> data;
+    if (fread(&h, sizeof h, 1, f) == 1 && !memcmp(h.magic, kCacheMagic, 8) && h.size >= sizeof(VkPipelineCacheHeaderVersionOne) && h.size <= kCacheLimit) {
+        data.resize(h.size);
+        if (fread(data.data(), 1, data.size(), f) != data.size() || hash(data.data(), data.size()) != h.sum) data.clear();
+    }
+    fclose(f);
+    if (data.empty()) return log("[gpu] the kept pipelines are damaged"), data;
+    VkPipelineCacheHeaderVersionOne v;
+    memcpy(&v, data.data(), sizeof v);
+    if (v.headerVersion != VK_PIPELINE_CACHE_HEADER_VERSION_ONE || v.vendorID != g_props.vendorID || v.deviceID != g_props.deviceID ||
+        memcmp(v.pipelineCacheUUID, g_props.pipelineCacheUUID, VK_UUID_SIZE))
+        return {};
+    sum = h.sum;
+    return data;
+}
+
+VkPipelineCache pipeline_cache(const std::vector<u8>& from) {
+    VkPipelineCache c = {};
+    VkPipelineCacheCreateInfo pc{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO, nullptr, 0, from.size(), from.data()};
+    return vkCreatePipelineCache(g_dev, &pc, nullptr, &c) ? VkPipelineCache{} : c;
+}
 void create_pipeline_cache() {
-    std::vector<u8> init;
-    std::string path = pipeline_cache_path();
-    if (!path.empty()) {
-        if (FILE* f = fopen(path.c_str(), "rb")) {
-            if (fseek(f, 0, SEEK_END) == 0) {
-                long sz = ftell(f);
-                if (sz > 0 && sz <= (16L << 20) && fseek(f, 0, SEEK_SET) == 0) {
-                    init.resize(size_t(sz));
-                    if (fread(init.data(), 1, init.size(), f) != init.size()) init.clear();
-                }
-            }
-            fclose(f);
-        }
-    }
-    VkPipelineCacheCreateInfo pc{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
-    pc.initialDataSize = init.size();
-    pc.pInitialData = init.empty() ? nullptr : init.data();
-    if (vkCreatePipelineCache(g_dev, &pc, nullptr, &g_cache) != VK_SUCCESS) {
-        pc.initialDataSize = 0;
-        pc.pInitialData = nullptr;
-        VK(vkCreatePipelineCache(g_dev, &pc, nullptr, &g_cache));
-    }
+    if (auto kept = read_pipeline_cache(g_cache_sum); !kept.empty()) g_cache = pipeline_cache(kept);
+    if (!g_cache) g_cache = pipeline_cache({});
 }
 
-void maybe_save_pipeline_cache() {
-    ++g_pipelines_built;
-    if (g_pipelines_built != 4 && g_pipelines_built - g_pipelines_saved < 16) return;
-    std::string path = pipeline_cache_path();
-    if (path.empty() || !g_cache) return;
-    size_t sz = 0;
-    if (vkGetPipelineCacheData(g_dev, g_cache, &sz, nullptr) != VK_SUCCESS || sz == 0 || sz > (16u << 20)) return;
-    std::vector<u8> data(sz);
-    if (vkGetPipelineCacheData(g_dev, g_cache, &sz, data.data()) != VK_SUCCESS || sz == 0) return;
-    std::string tmp = path + "." + std::to_string(getpid());
-    if (FILE* f = fopen(tmp.c_str(), "wb")) {
-        bool ok = fwrite(data.data(), 1, sz, f) == sz;
-        fclose(f);
-        if (ok) rename(tmp.c_str(), path.c_str());
-        else unlink(tmp.c_str());
-    }
+// When there is nothing to draw: this takes some milliseconds. Other programs have a process like this one and may have
+// written the file since; what they have compiled stays in it.
+void save_pipeline_cache() {
     g_pipelines_saved = g_pipelines_built;
+    const std::string path = pipeline_cache_path();
+    if (path.empty() || !g_cache) return;
+    u64 sum = g_cache_sum;
+    if (auto kept = read_pipeline_cache(sum); !kept.empty() && sum != g_cache_sum)
+        if (VkPipelineCache other = pipeline_cache(kept)) {
+            vkMergePipelineCaches(g_dev, g_cache, 1, &other);
+            vkDestroyPipelineCache(g_dev, other, nullptr);
+        }
+    size_t size = 0;
+    if (vkGetPipelineCacheData(g_dev, g_cache, &size, nullptr) || !size || size > kCacheLimit) return;
+    std::vector<u8> data(size);
+    if (vkGetPipelineCacheData(g_dev, g_cache, &size, data.data()) || !size) return;
+    CacheFile h{{}, size, hash(data.data(), size)};
+    memcpy(h.magic, kCacheMagic, 8);
+    const std::string part = path + "." + std::to_string(getpid());
+    FILE* f = fopen(part.c_str(), "wbe");
+    if (!f) return;
+    bool ok = fwrite(&h, sizeof h, 1, f) == 1 && fwrite(data.data(), 1, size, f) == size;
+    ok = !fclose(f) && ok;
+    if (ok && !rename(part.c_str(), path.c_str())) g_cache_sum = h.sum;
+    else unlink(part.c_str());
 }
 std::unordered_map<Bytes, VkPipelineLayout, BytesHash> g_pipeline_layouts;
 VkDescriptorSetLayout g_empty_set;
@@ -927,6 +911,7 @@ struct PipelineKey {
     u32 coverage, sample_mask, samples;
     VkFormat color[8], depth, stencil;
     u32 fill, clip, bias, streams;
+    u32 alpha_red;  // the targets (bits) that are an R8 in place of an A8
 };
 struct Pipeline {
     VkPipeline pipeline = {};
@@ -1041,6 +1026,13 @@ Pipeline make_pipeline(const PipelineKey& k) {
         auto& b = k.blend[i];
         if (k.color[i]) colors = i + 1;
         static constexpr VkBlendOp kOps[] = {VK_BLEND_OP_ADD, VK_BLEND_OP_ADD, VK_BLEND_OP_SUBTRACT, VK_BLEND_OP_REVERSE_SUBTRACT, VK_BLEND_OP_MIN, VK_BLEND_OP_MAX};
+        if (k.alpha_red >> i & 1) {  // the shader's alpha comes in all four channels, and red is the target's alpha
+            auto factor = [](u32 f) { return f == 7 ? VK_BLEND_FACTOR_DST_COLOR : f == 8 ? VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR : f == 11 ? VK_BLEND_FACTOR_ONE : blend_factor(f, true); };
+            const auto src = factor(b.src_alpha), dst = factor(b.dst_alpha);
+            const auto op = kOps[b.op_alpha % 6];
+            at[i] = {b.enable, src, dst, op, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, op, b.mask >> 3 & 1u};
+            continue;
+        }
         at[i] = {b.enable, blend_factor(b.src, false), blend_factor(b.dst, false), kOps[b.op % 6], blend_factor(b.src_alpha, true), blend_factor(b.dst_alpha, true),
                  kOps[b.op_alpha % 6], b.mask & 0xF};
     }
@@ -1070,9 +1062,8 @@ Pipeline make_pipeline(const PipelineKey& k) {
     if (VkResult r = vkCreateGraphicsPipelines(g_dev, g_cache, 1, &gi, nullptr, &p.pipeline)) {
         log("[gpu] a pipeline cannot be made (%d)", r);
         p.pipeline = {};
-    } else {
-        maybe_save_pipeline_cache();
     }
+    ++g_pipelines_built;
     return p;
 }
 
@@ -1086,7 +1077,7 @@ Pipeline& compute_pipeline(Variant* v) {
         ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_COMPUTE_BIT, v->module, "main", nullptr};
         ci.layout = p.layout;
         if (VkResult r = vkCreateComputePipelines(g_dev, g_cache, 1, &ci, nullptr, &p.pipeline)) log("[gpu] a compute pipeline cannot be made (%d)", r);
-        else maybe_save_pipeline_cache();
+        ++g_pipelines_built;
     }
     return p;
 }
@@ -1515,6 +1506,15 @@ void touch_all() {  // a new command buffer, or another context
 Pipeline* g_pipe;
 Variant* g_vs[5];
 
+// Which of these UAVs are an A8 that is an R8 here: a shader's alpha has to go to their red.
+u64 alpha_uavs(const u32* uavs, u32 start, u32 count) {
+    u64 r = 0;
+    if (g_emulate_a8)
+        for (u32 i = 0; i < count && start + i < 64; ++i)
+            if (auto* v = g_views.get(uavs[i]); v && v->image && format_of(v->is.format).view == 4) r |= u64(1) << (start + i);
+    return r;
+}
+
 bool prepare_pipeline() {
     auto& x = *g_ctx;
     static PipelineKey k;
@@ -1543,9 +1543,12 @@ bool prepare_pipeline() {
         k.color[i] = v->format;
         samples = v->samples;
         key[0].out[i] = v->type;
+        if (format_of(v->is.format).view == 4) k.alpha_red |= 1u << i;
         if (blend) k.blend[i] = blend->is.target[i];
         if (v->type || !(g_header->formats[v->is.format] & Blendable)) k.blend[i].enable = 0;
     }
+    key[0].alpha_red = u8(k.alpha_red);
+    key[0].alpha_uavs = alpha_uavs(x.targets.uav, x.targets.uav_start, x.targets.uav_count);
     if (blend && k.blend[0].enable)
         for (u32 f : {k.blend[0].src, k.blend[0].dst, k.blend[0].src_alpha, k.blend[0].dst_alpha}) key[0].dual_source |= f >= 16;
     if (auto* v = g_views.get(x.targets.depth); v && v->view) {
@@ -1730,6 +1733,7 @@ bool before_dispatch() {
     Shader* sh = g_shaders.get(s.shader);
     if (!sh) return false;
     dxbc::Key key;
+    key.alpha_uavs = alpha_uavs(g_ctx->compute.uav, g_ctx->compute.start, g_ctx->compute.count);
     Variant* v = variant(*sh, key);
     if (!v) return false;
     auto& p = compute_pipeline(v);
@@ -1939,6 +1943,7 @@ void clear_uav(const ClearCmd& c) {
         if ((c.flags & 1) && f.type == 0) {  // the bits of a format with numbers: only for what a uint view would be
             for (int i = 0; i < 4; ++i) x.float32[i] = float(c.u[i]) / 255.f;
         }
+        if (f.view == 4) x.float32[0] = x.float32[3];
         VkImageSubresourceRange r{VK_IMAGE_ASPECT_COLOR_BIT, v->is.mip, 1, v->image->is.dimension == 3 ? 0 : v->is.first, v->image->is.dimension == 3 ? 1 : std::max(1u, v->is.count)};
         vkCmdClearColorImage(g_cmd, v->image->image, VK_IMAGE_LAYOUT_GENERAL, &x, 1, &r);
         return;
@@ -2410,7 +2415,9 @@ void run(const Command* c) {
                 __atomic_thread_fence(__ATOMIC_SEQ_CST);
                 head = __atomic_load_n(&g_header->head, __ATOMIC_ACQUIRE);
                 if (head != tail) break;
-                syscall(SYS_futex, &g_header->sleeping, FUTEX_WAIT, 1, nullptr, nullptr, 0);
+                const timespec quiet{2, 0};
+                const bool unsaved = g_pipelines_built != g_pipelines_saved;
+                if (syscall(SYS_futex, &g_header->sleeping, FUTEX_WAIT, 1, unsaved ? &quiet : nullptr, nullptr, 0) && errno == ETIMEDOUT) save_pipeline_cache();
                 head = __atomic_load_n(&g_header->head, __ATOMIC_ACQUIRE);
             }
             g_header->sleeping = 0;
