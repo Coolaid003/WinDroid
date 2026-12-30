@@ -12,6 +12,7 @@
 //                     a 1                                    a program records: the microphone is needed
 //                     s <verb> <path or address>             Android is to open or share a file
 //                     t <light> <accent>                     Windows' colours: 1 or 0, and 0xRRGGBB as a number
+//                     V <strength>                           the phone is to vibrate, until V 0 (nt/haptics.hpp)
 //                     x <restart>                            the session has ended
 //   from it:          input lines (input.cpp), and
 //                     r<TAB>program<TAB>argument...          starts a program
@@ -55,8 +56,10 @@
 #include "../nls.hpp"
 #include "../nt/camera.hpp"
 #include "../nt/devices.hpp"
+#include "../nt/haptics.hpp"
 #include "../nt/sound.hpp"
 #include "../nt/trace.hpp"
+#include "../nt/wifi.hpp"
 #include "../phone.hpp"
 #include "draw.hpp"
 #include "rim.hpp"
@@ -122,7 +125,9 @@ std::string numbers(char what, std::initializer_list<i32> v) {
 //   o <hwnd> <size> <hex>       an icon, BGRA
 //   h 1                         the shell is there, with its taskbar
 //   n <windows>, p <text>, a 1 (a program records), s <verb> <path>, x <1 to start again>
-//   W look                      somebody looks at the Wi-Fi networks around, so it is time to scan (nt/wifi.cpp)
+//   s W look                    somebody looks at the Wi-Fi networks around, so it is time to scan (nt/wifi.cpp)
+//   s W panel                   the user wants another network, or Wi-Fi on or off: that is done in Android's own panel
+// Whatever a program's process says by tell_display() has the "s " before it.
 
 struct Client {
     int fd = -1;
@@ -133,6 +138,7 @@ struct Client {
     std::string pending;     // an icon asked for
     CameraTold camera;
     u64 colors = 0;          // as it was told
+    MotorTold motor;
     int sound = -1;          // whether something plays, as it was told; -1: it does not have the memory for sound yet
     std::atomic<int> louder = 0;  // presses of "volume up" that Windows can do nothing with
     // Only the composing thread uses these.
@@ -471,6 +477,12 @@ void tell_colors(Client& c) {
     if (std::exchange(c.colors, now) != now) say(c, numbers('t', {static_cast<i32>(now >> 24 & 1), static_cast<i32>(now & 0xFFFFFF)}));
 }
 
+// Whether the phone is to vibrate. A start and its end are both told, however short the time between them was.
+void tell_motor(Client& c) {
+    std::string line;
+    while (haptics_news(c.motor, line)) say(c, line);
+}
+
 // Gives the screen and the views the sizes they are to have.
 void arrange(std::vector<std::shared_ptr<Client>>& all) {
     static std::vector<std::shared_ptr<Client>> before;
@@ -584,6 +596,7 @@ bool signalled(const char16_t* event) {
                 if (!c->view && !c->fresh) tell_sound(*c);
                 if (!c->view && !c->fresh) tell_camera(*c);
                 if (!c->view && !c->fresh) tell_colors(*c);
+                if (!c->view && !c->fresh) tell_motor(*c);
                 Rect part = c->view ? intersect(dirty, Rect{0, 0, c->frame_w, c->frame_h}) : dirty;
                 if (c->view && c->frame && !part.empty()) {
                     g_to = {reinterpret_cast<u32*>(c->frame + kFrameHeader), c->frame_w, c->frame_h, c->view};
@@ -689,8 +702,9 @@ bool signalled(const char16_t* event) {
         } else if (display().theme == 2 && (loader < 0 || kill(loader, 0) != 0)) {
             display().theme = 3;
         }
-        // At most about 120 frames a second.
-        if (!dirty.empty()) ::usleep(6000);
+        // What else changes within 6 ms, or half a refresh if the display is a fast one, is told together. Also while the window
+        // manager flips: it is not the only one that wakes this thread.
+        if (!dirty.empty()) ::usleep(std::min(6000u, 500'000 / g_config.refresh_rate));
         ev->wait(seen, display().theme == 2 || display().services == 2 || logon > 0 ? 10 : unwritten && path ? 50 : 250);
     }
 }
@@ -985,8 +999,10 @@ void host_main(int liveness, int liveness_write, int w, int h, const std::string
     navigation_host_init();
     trace_host_init();
     camera_host_init();
+    wifi_host_init();
     devices::host_init();
     sound_host_init();
+    haptics_host_init();
     watch_deaths();
     g_w = w;
     g_h = h;

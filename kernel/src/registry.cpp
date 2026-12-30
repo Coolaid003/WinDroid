@@ -1603,6 +1603,63 @@ NTSTATUS reg_delete_value(RegNode& n, const std::u16string& name) {
     return 0xC0000034;
 }
 
+// Windows' own Wi-Fi service and ours beside it (docs/research/10-wifi.md, section 4). The image has the first switched off and does
+// not know the second, whose file comes with the app. Where the file is, the drive gets what an image gets that is made with
+// crates/w10m-image/profiles/wifi.toml; an image that knows the service has said all of this itself. Nothing of it is kept: what
+// somebody changes in Windows, WlanSvc switched off for instance, comes after it, and without the file all is as it was.
+static void wifi_services(RegNode& machine, RegNode& control_set) {
+    RegNode& services = ensure(control_set, u"Services", false);
+    RegNode* wlan = reg_child(services, u"WlanSvc");
+    if (!wlan || reg_child(services, u"pntwifi") || access(path_on_c(u"\\Windows\\System32\\pntwifi.dll").c_str(), F_OK) != 0) return;
+    RegNode* lists = &machine;
+    for (const char16_t* k : {u"SOFTWARE", u"Microsoft", u"Windows NT", u"CurrentVersion", u"Svchost"}) lists = &ensure(*lists, k, false);
+    auto set_list = [](RegNode& n, const std::u16string& name, std::initializer_list<std::u16string> all) {
+        std::u16string z;
+        for (const std::u16string& one : all) z += one + u'\0';
+        z.push_back(0);
+        reg_set_value(n, name, reg::REG_MULTI_SZ, reinterpret_cast<const u8*>(z.data()), z.size() * 2);
+    };
+    // Both into the group netsvcs, whose process runs in any case: Android counts processes.
+    auto move = [&](const char16_t* list, const std::u16string& service, bool in) {
+        const RegValue* v = reg_value(*lists, list);
+        if (!v || v->type != reg::REG_MULTI_SZ) return;
+        const std::u16string old(reinterpret_cast<const char16_t*>(v->data.data()), v->data.size() / 2);
+        std::u16string now;
+        for (size_t at = 0, end; at < old.size() && old[at]; at = end + 1) {
+            end = std::min(old.find(u'\0', at), old.size());
+            if (const std::u16string one = old.substr(at, end - at); upcase(one) != upcase(service)) now += one + u'\0';
+        }
+        if (in) now += service + u'\0';
+        now.push_back(0);
+        reg_set_value(*lists, list, reg::REG_MULTI_SZ, reinterpret_cast<const u8*>(now.data()), now.size() * 2);
+    };
+    const std::u16string host = u"%SystemRoot%\\system32\\svchost.exe -k netsvcs";
+    move(u"LocalSystemNetworkRestricted", u"WlanSvc", false);
+    move(u"netsvcs", u"WlanSvc", true);
+    move(u"netsvcs", u"pntwifi", true);
+    set_dword(*wlan, u"Start", 2);  // as Microsoft's package has it
+    set_sz(*wlan, u"ImagePath", host, reg::REG_EXPAND_SZ);
+    set_list(*wlan, u"DependOnService", {u"RpcSs"});  // without the driver nativewifip: the kernel answers in its place
+    RegNode* page = &control_set;  // the Wi-Fi tile and page take their list from here
+    for (const char16_t* k : {u"Control", u"NetworkUxManager", u"Windows.Networking.UX.Internal.WlanMediaManager"}) page = &ensure(*page, k, false);
+    set_dword(*page, u"Active", 1);
+
+    RegNode& ours = ensure(services, u"pntwifi", false);
+    set_dword(ours, u"Type", 0x20);
+    set_dword(ours, u"Start", 2);
+    set_dword(ours, u"ErrorControl", 1);
+    set_sz(ours, u"ImagePath", host, reg::REG_EXPAND_SZ);
+    set_sz(ours, u"ObjectName", u"LocalSystem");
+    set_list(ours, u"DependOnService", {u"WlanSvc"});
+    set_list(ours, u"RequiredPrivileges", {u"SeChangeNotifyPrivilege", u"SeImpersonatePrivilege"});
+    set_sz(ensure(ours, u"Parameters", false), u"ServiceDll", u"%SystemRoot%\\System32\\pntwifi.dll", reg::REG_EXPAND_SZ);
+    // SERVICE_FAILURE_ACTIONS: when Android has ended their process, this one is started after 1 second, then 5, then every 30, and
+    // WlanSvc with it, which it depends on. Without this Wi-Fi was still gone after four minutes (docs/research/10-wifi.md, 10).
+    constexpr u32 kDay = 86400, kRestart = 1;
+    const u32 again[] = {kDay, 0, 0, 3, 20, kRestart, 1000, kRestart, 5000, kRestart, 30000};
+    reg_set_value(ours, u"FailureActions", reg::REG_BINARY, reinterpret_cast<const u8*>(again), sizeof again);
+}
+
 // The hives, and what is different here from the phone that they are of. All without the journal.
 static void mount_all() {
     const std::u16string user_sid = owner_sid();
@@ -1769,6 +1826,7 @@ static void mount_all() {
             set_sz(nic, u"NameServer", u"192.0.2.53");
         }
     }
+    wifi_services(machine, ensure(*system, widen(set), false));
     // The image lets the audio services wait for somebody to start them, as without a device they are only more processes.
     // With one they start by themselves again: 2 is the value of Microsoft's packages. Anybody else's choice stays.
     if (speaker_is_on_the_drive() && apps_are_installed())

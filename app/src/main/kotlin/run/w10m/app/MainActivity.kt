@@ -101,6 +101,7 @@ class MainActivity : Activity() {
         }
         session.camera.onAsk = ::askForCamera
         session.wifi.onAsk = ::askForNames
+        session.wifi.onPanel = ::openNetworks
         applyDisplayRefreshRate()
         updateFpsHud()
         show(session.state)
@@ -183,6 +184,15 @@ class MainActivity : Activity() {
 
     private var resumed = false
 
+    /**
+     * Android's own list of networks, in a panel over Windows, or as a page where Android has no such panel. False: it does not open.
+     * Not the panel for the internet: that one is a window of the status bar's, and nobody would tell when it is closed.
+     */
+    private fun openNetworks(): Boolean {
+        if (!resumed || session.state != Session.State.Running) return false
+        return listOf(Settings.Panel.ACTION_WIFI, Settings.ACTION_WIFI_SETTINGS).any { runCatching { startActivity(Intent(it)) }.isSuccess }
+    }
+
     override fun onPause() {
         super.onPause()
         resumed = false
@@ -193,6 +203,7 @@ class MainActivity : Activity() {
         super.onResume()
         resumed = true
         applyCutoutMode()
+        session.wifi.returned()
         applyDisplayRefreshRate()
         updateFpsHud()
         placeMenu()
@@ -354,6 +365,7 @@ class MainActivity : Activity() {
             session.onSoundHint = {}
             session.camera.onAsk = {}
             session.wifi.onAsk = {}
+            session.wifi.onPanel = { false }
             session.onNewFrame = { _, _ -> }
         }
         screen.release()
