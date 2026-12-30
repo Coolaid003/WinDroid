@@ -23,7 +23,8 @@ State of 0.7.10. "Tested" means virtual machines with Android 12 and 16 unless a
 ## Windows
 
 - **Sound** starts with the second start of Windows; the app says so after the first setup. There is no recording.
-- **Wi-Fi**: Windows uses the phone's connection. Its Wi-Fi page is empty, and networks are chosen in Android.
+- **Wi-Fi**: Windows' Wi-Fi page shows the phone's networks. Choosing one, or switching Wi-Fi, opens Android's own list, and Windows follows. This
+  has been tested in a virtual machine only, not with real Wi-Fi.
 - **Camera**: Camera+ takes pictures. Windows' own Camera does so in virtual machines and on a Pixel 10. On a Galaxy S26 with 0.7.9 both failed
   with `887a0004` when the GPU draws apps; the repair in 0.7.10 has not been confirmed on that phone yet. There is no video: a try ends with
   `0xA00F425D`, and Camera then stays in video mode until you tap the small button beside the grey one. Windows' own stores a photo taken with the

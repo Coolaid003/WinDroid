@@ -792,7 +792,7 @@ App 用四种行告诉内核，经过与触摸相同的通道（08-input.md）�
 没有 App 时：没有电池，时区取会话开始时的 `TZ` 或系统属性。
 
 **网卡。** 手机形态的 Windows 总是看到两块固定的网卡：以太网和 Wi-Fi。Android 用 Wi-Fi 时后者接通，用别的（移动数据也算）时前者接通（`nt/nsi.cpp`）。`nt/ndis.cpp` 代替 ndis.sys 回答网卡的属性，`nt/wifi.cpp` 代替 Wi-Fi 驱动回答 WlanSvc（`\\.\NativeWiFiP`，只有服务和管理员能打开），我们的服务 `pntwifi.dll`（`driver/wifi`）请 WlanSvc 加入 Android 所在的网络。
-盘上没有 WlanSvc 或 pntwifi，或者它们被禁用时，没有 Wi-Fi 网卡，一切走以太网（`wifi_init`）；`POCKETNT_WIFI=1` 或 `0` 在测试里代替这个判断。测试：`wifi`。细节见 10-wifi.md。
+盘上没有 WlanSvc 或 pntwifi，或者它们被禁用时，没有 Wi-Fi 网卡，一切走以太网（`wifi_init`）；`POCKETNT_WIFI=1` 或 `0` 在测试里代替这个判断。测试：`wifi`、`join`。细节见 10-wifi.md。
 
 ### 电池和电源设置（nt/power.cpp）
 
