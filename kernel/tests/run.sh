@@ -207,6 +207,20 @@ app() {
         grep -a \"<\$one>.*by signal\" k.log | sed 's/<[0-9]*> //'
         kill -KILL \$host; sleep 2; echo \"left without the host: \$(ours | wc -l)\""
 }
+# What the device answers; and what a display is told that sits where the app does, on the session's socket.
+haptics() {
+    local name port
+    name="pnt-haptics-$(basename "$DIR")"
+    run 20 'C:\t\haptics.exe'
+    echo '--- from a 32-bit program, after two values were changed'; run 20 --system 'C:\t\haptics.exe' set; run 20 'C:\t\haptics32.exe'
+    echo '--- without a motor'; VARS="POCKETNT_MOTOR=0" run 20 'C:\t\haptics.exe' | head -2
+    echo '--- told'
+    port=$(adb -s "$SERIAL" forward tcp:0 "localabstract:$name")
+    on_device "cd $DIR; rm -f k.log; POCKETNT_SCREEN_SIZE=1440x2560 timeout -s KILL 50 ./pocketnt --root $WINROOT --log k.log -v --no-console --session $name > /dev/null 2>&1 < /dev/null" &
+    python3 -I "$HERE/haptics.py" "$port"
+    wait $!
+    adb -s "$SERIAL" forward --remove "tcp:$port"
+}
 # Starts the phone, and once more in the one case in which the app would do so, too: these tests end their sessions by force,
 # and if pacmanserver.dll was just writing an app into the database of tiles, it ends the next start by an error of its own
 # (docs/research/02-kernel.md, section 5). The log of any start that ended so is kept.
@@ -339,6 +353,7 @@ one() {
         camera32) VARS="POCKETNT_CAMERA=pattern" run 30 'C:\t\camera32.exe' ;;
         consent) VARS="POCKETNT_CAMERA=pattern" run 30 'C:\t\consent.exe' ;;
         sound) sound ;;
+        haptics) haptics ;;
         states) run 20 --system 'C:\t\states.exe'; run 20 --system 'C:\t\states.exe' after ;;
         token) run 30 'C:\t\token.exe'; run 30 --system 'C:\t\token.exe' raise ;;
         ends) run 60 'C:\t\ends.exe' 6 ;;

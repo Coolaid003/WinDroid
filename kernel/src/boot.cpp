@@ -26,6 +26,7 @@
 #include "log.hpp"
 #include "nt/accounts.hpp"
 #include "timezone.hpp"
+#include "nt/haptics.hpp"
 #include "nt/power.hpp"
 #include "nt/protection.hpp"
 #include "phone.hpp"
@@ -511,6 +512,7 @@ static void install_inherited(const BootSpec& spec) {
     if (console_broker()) *reinterpret_cast<u32*>(g_kusd_rw + kusd::SharedDataFlags) |= 0x40;  // DbgConsoleBrokerEnabled
     wnf_init();
     if (!spec.child && windows_mobile()) wifi_init();
+    if (!spec.child && windows_mobile()) haptics_init();
     if (g_config.phone_boot && !spec.child) sound_init();
     power_init();
     timezone_init();

@@ -65,6 +65,7 @@ class Session private constructor(private val context: Context) : Link.Listener 
     @Volatile private var visible = false
     val camera = Camera(context)
     val wifi = Wifi(context)
+    private val motor = Motor(context)
     private var process: Process? = null
     @Volatile private var bgAotProcess: Process? = null
     private var lastAppInstallStamp: String? = null
@@ -520,6 +521,8 @@ class Session private constructor(private val context: Context) : Link.Listener 
 
     override fun onWifi(line: String) = wifi.take(line)
 
+    override fun onMotor(line: String) = motor.take(line)
+
     override fun onColors(light: Boolean, accent: Int) {
         main.post {
             val now = Colors(light, accent)
@@ -529,7 +532,10 @@ class Session private constructor(private val context: Context) : Link.Listener 
         }
     }
 
-    override fun onGone() = camera.gone()
+    override fun onGone() {
+        camera.gone()
+        motor.stop()
+    }
 
     override fun onEnded(restart: Boolean) {
         val mine = round
