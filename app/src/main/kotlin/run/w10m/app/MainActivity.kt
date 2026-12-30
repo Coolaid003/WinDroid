@@ -103,9 +103,7 @@ class MainActivity : Activity() {
         updateFpsHud()
         show(session.state)
 
-        // For apps that target 36 Android 16 calls nothing else.
-        if (Build.VERSION.SDK_INT >= 34) registerEdges()
-        else if (Build.VERSION.SDK_INT >= 33) onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, ::back)
+        registerBack()
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
@@ -428,22 +426,26 @@ class MainActivity : Activity() {
 
     private fun back() = navigate(false)
 
-    // If Android owns a swipe, only a completed Back has an effect. A hardware Back stays Back.
-    @android.annotation.TargetApi(34)
-    private fun registerEdges() {
-        onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, object : OnBackAnimationCallback {
-            private var right = false
-            override fun onBackStarted(event: BackEvent) {
-                right = event.swipeEdge == BackEvent.EDGE_RIGHT
-            }
-            override fun onBackCancelled() {
-                right = false
-            }
-            override fun onBackInvoked() {
-                navigate(right)
-                right = false
-            }
-        })
+    // For apps targeting API 36, Android 16 calls only the registered Back callback.
+    private fun registerBack() {
+        if (Build.VERSION.SDK_INT >= 34) {
+            // Only a completed swipe has an effect. A hardware Back stays Back.
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, object : OnBackAnimationCallback {
+                private var right = false
+                override fun onBackStarted(event: BackEvent) {
+                    right = event.swipeEdge == BackEvent.EDGE_RIGHT
+                }
+                override fun onBackCancelled() {
+                    right = false
+                }
+                override fun onBackInvoked() {
+                    navigate(right)
+                    right = false
+                }
+            })
+        } else if (Build.VERSION.SDK_INT >= 33) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, ::back)
+        }
     }
 
     private fun navigate(right: Boolean) {
