@@ -954,8 +954,9 @@ NTSYS(NtUnloadDriver) { return st::OBJECT_NAME_NOT_FOUND; }
 
 static void firmware_device_id(u8 out[32]) {
     u64 h = 0xCBF29CE484222325ull;
+    constexpr char kSalt[] = "PocketNT-UEFI-DeviceID-v1";
+    for (unsigned char ch : kSalt) h = (h ^ ch) * 0x100000001B3ull;
     for (u32 w : owner().machine) h = (h ^ w) * 0x100000001B3ull;
-    for (unsigned char ch : fs_root()) h = (h ^ ch) * 0x100000001B3ull;
     for (int i = 0; i < 4; ++i) {
         u64 z = (h += 0x9E3779B97F4A7C15ull);
         z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
