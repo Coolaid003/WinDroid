@@ -2008,7 +2008,11 @@ This is only an explanation, nothing has been changed yet. The conclusions first
 
 ### What it is
 
-A memfd of 768 MB that every process maps at the same fixed address 0x3000000000, readable and writable (`win32k/session.cpp`).
+A memfd of 1.5 GB that every process maps at the same fixed address 0x3000000000, readable and writable (`win32k/session.cpp`).
+Only what is used takes memory: 64 MB after a start, with this size and with the 768 MB it had before; 145 to 198 MB with 14 apps
+open, drawn by WARP [measured]. It is larger because suspended apps are kept until memory is short, and the textures of their
+windows are in it: with the GPU driver a window has three, 42 MB together, so about 15 open apps would have filled 768 MB
+[inferred; not tried, the virtual machine's GPU cannot draw the apps].
 Things inside refer to each other with pointers, which are valid in all processes. `VirtualQuery` answers PAGE_READWRITE for it,
 and a test program wrote the values it had read back unchanged [measured]. At the end of the first start 108 MB were in use, more
 than 80 MB of them for graphics and windows [inferred: it grew from 24 MB to 107 MB when dwm started, between 15 and 30 seconds].
