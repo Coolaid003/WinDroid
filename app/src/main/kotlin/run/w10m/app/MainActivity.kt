@@ -366,6 +366,14 @@ class MainActivity : Activity() {
         screen.release()
     }
 
+    /** Windows gives its first picture, still a black one, within a second. If none comes, the page says what is waited for. */
+    private val late = Runnable {
+        black.visibility = View.GONE
+        panel.visibility = View.VISIBLE
+        panel.show(session.state)
+        placeMenu()
+    }
+
     private fun show(s: Session.State) {
         val boot = s == Session.State.Starting && !session.settingUp
         val closing = s == Session.State.Closing && session.showFarewell
@@ -375,6 +383,8 @@ class MainActivity : Activity() {
         // Show the first frame immediately. During an orderly shutdown Windows keeps drawing
         // until its services exit, including its own goodbye screen.
         black.visibility = if (boot) View.VISIBLE else View.GONE
+        root.removeCallbacks(late)
+        if (boot) root.postDelayed(late, 3000)
         panel.visibility = if (fullscreen) View.GONE else View.VISIBLE
         if (!fullscreen) panel.show(s)
         menu.visibility = if (closing) View.GONE else View.VISIBLE
