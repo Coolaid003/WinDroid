@@ -14,6 +14,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "boot.hpp"
 #include "log.hpp"
 
 namespace pn {
@@ -337,12 +338,54 @@ NTSTATUS resolve_nt_path(const std::u16string& nt_in, ResolvedPath& out) {
     std::string cur = volume->host;
     out.parent_exists = true;
     bool link = false;  // whether there may be one on the way
+    // Windows 10 Mobile only ships _Res_1440x2560 UIX asset DLLs and folders. When running at another
+    // resolution, fall back to the 1440x2560 asset if the exact <W>x<H> resource does not exist on disk.
+    auto res_fallback = [](const std::string& name, bool last, std::string& alt) -> bool {
+        if (g_config.screen_w == 1440 && g_config.screen_h == 2560) return false;
+        auto is_digit = [](char c) { return c >= '0' && c <= '9'; };
+        auto parse_wxh = [&](size_t start, size_t end) -> bool {
+            size_t x = name.npos;
+            for (size_t idx = start; idx < end; ++idx) {
+                if (name[idx] == 'x' || name[idx] == 'X') { x = idx; break; }
+            }
+            if (x == name.npos) return false;
+            size_t wn = x - start, hn = end - (x + 1);
+            if (wn < 3 || wn > 4 || hn < 3 || hn > 4) return false;
+            for (size_t idx = start; idx < x; ++idx) if (!is_digit(name[idx])) return false;
+            for (size_t idx = x + 1; idx < end; ++idx) if (!is_digit(name[idx])) return false;
+            return name.substr(start, end - start) != "1440x2560";
+        };
+        auto ends_dll = [&](const std::string& s) {
+            if (s.size() < 4) return false;
+            std::string tail = s.substr(s.size() - 4);
+            for (char& c : tail) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
+            return tail == ".dll";
+        };
+        if (!last && parse_wxh(0, name.size())) {
+            alt = "1440x2560";
+            return true;
+        }
+        if (last && ends_dll(name)) {
+            size_t end = name.size() - 4;
+            for (size_t start = end > 9 ? end - 9 : 0; start < end; ++start) {
+                if (parse_wxh(start, end)) {
+                    alt = name.substr(0, start) + "1440x2560" + name.substr(end);
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
     for (size_t k = 0; k < comps.size(); ++k) {
         std::string name = narrow(comps[k]);
         std::string real;
+        std::string alt;
         std::string dir = cur.empty() ? "/" : cur;
         bool last = k + 1 == comps.size();
         if (find_entry(dir == "/" ? "" : cur, name, real, link)) {
+            cur = cur + "/" + real;
+        } else if (res_fallback(name, last, alt) && find_entry(dir == "/" ? "" : cur, alt, real, link)) {
+            PN_INFO("[fs] res fallback %s -> %s", name.c_str(), real.c_str());
             cur = cur + "/" + real;
         } else {
             if (!last) {
