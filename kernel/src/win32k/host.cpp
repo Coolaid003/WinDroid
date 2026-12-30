@@ -689,8 +689,9 @@ bool signalled(const char16_t* event) {
         } else if (display().theme == 2 && (loader < 0 || kill(loader, 0) != 0)) {
             display().theme = 3;
         }
-        // At most about 120 frames a second.
-        if (!dirty.empty()) ::usleep(6000);
+        // What else changes within 6 ms, or half a refresh if the display is a fast one, is told together. Also while the window
+        // manager flips: it is not the only one that wakes this thread.
+        if (!dirty.empty()) ::usleep(std::min(6000u, 500'000 / g_config.refresh_rate));
         ev->wait(seen, display().theme == 2 || display().services == 2 || logon > 0 ? 10 : unwritten && path ? 50 : 250);
     }
 }

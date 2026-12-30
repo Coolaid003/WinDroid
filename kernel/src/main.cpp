@@ -129,6 +129,12 @@ int main(int argc, char** argv) {
             g_config.screen_h = h;
         }
     }
+    if (const char* hz = std::getenv("POCKETNT_REFRESH_RATE")) {
+        // how often the display is refreshed in a second; what is no number from 30 to 240 changes nothing
+        char* end = nullptr;
+        const unsigned long rate = std::strtoul(hz, &end, 10);
+        if (!*end && rate >= 30 && rate <= 240) g_config.refresh_rate = static_cast<u32>(rate);
+    }
     if (root.empty()) {
         const char* env = std::getenv("POCKETNT_ROOT");
         root = env ? env : "rootfs";
