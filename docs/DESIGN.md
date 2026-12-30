@@ -106,8 +106,9 @@ structures and there are no privileged instructions.
 Rendering first uses Microsoft's own WARP (rendering on the CPU, no instruction translation involved), to make sure it is correct;
 once that is stable, PocketNT's Vulkan display driver is connected for speed.
 **Scope of the GPU driver (decided)**: only for StartHost.exe; the other processes (including dwm) still use WARP. Since 2026-12-29 the
-driver also works for 32-bit programs and for textures between processes, and `POCKETNT_GPU` can name programs or say `apps`; the app sets
-neither, because each program costs one process more and no phone has been tried (07-graphics.md section 13.19). For a frame
+driver also works for 32-bit programs and for textures between processes, and `POCKETNT_GPU` can name programs or say `apps`. From 0.7.9 on
+the app has a second switch for that, "Draw apps and DWM with the GPU", off by default: each program costs one process more. What apps
+needed beyond that came with 0.7.10; of phones, a Pixel 10 has been tried (07-graphics.md sections 13.19 and 13.20). For a frame
 similar to Start, WARP needs 11 to 14 milliseconds and 53 to 64 milliseconds of CPU time; the driver on a VM (the Mac's GPU) needs
 2.1 to 2.3 milliseconds and about 3.4 milliseconds of CPU time [measured; does not stand for the speed of a phone's GPU].
 The biggest unknown is whether a picture drawn by the driver can be opened by dwm's WARP; that is verified first. When the phone
