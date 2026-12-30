@@ -23,8 +23,6 @@ State of 0.7.10. "Tested" means virtual machines with Android 12 and 16 unless a
 ## Windows
 
 - **Sound** starts with the second start of Windows; the app says so after the first setup. There is no recording.
-- **Vibration** has been tested in virtual machines, which have no motor: how strong it feels, and whether 35 ms is right for the navigation
-  bar, only phones can show. A first version, with which everything vibrated for 35 ms, ran on a Nubia NX769J.
 - **Wi-Fi**: Windows uses the phone's connection. Its Wi-Fi page is empty, and networks are chosen in Android.
 - **Camera**: Camera+ takes pictures. Windows' own Camera does so in virtual machines and on a Pixel 10. On a Galaxy S26 with 0.7.9 both failed
   with `887a0004` when the GPU draws apps; the repair in 0.7.10 has not been confirmed on that phone yet. There is no video: a try ends with
@@ -34,6 +32,8 @@ State of 0.7.10. "Tested" means virtual machines with Android 12 and 16 unless a
 - **The GPU draws Start, and apps, only if you turn it on** (Settings → System). Of phones only a Pixel 10 (PowerVR) was tested with it; if
   something looks wrong on yours, turn *Draw apps and DWM with the GPU* off and please report it.
 - **ARM32 programs** start slower than ARM64 ones (3.9 s against 1.1 s for the same small app) and take about three times the memory.
+- **Vibration** has been tested in virtual machines, which have no motor: how strong it feels, and whether 35 ms is right for the navigation
+  bar, only phones can show. A first version, with which everything vibrated for 35 ms, ran on a Nubia NX769J.
 - **A setup that was cut off** is put back or completed at the next start. Afterwards two or three old link types
   (such as `ms-cortana:`) can be missing.
 - Our own apps need Windows' **developer mode**, which WinDroid turns on once, after Windows' own apps are installed. If you turn it
