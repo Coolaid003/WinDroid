@@ -70,9 +70,11 @@ class MainActivity : Activity() {
         pages()
         window.insetsController?.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
 
+        session.page = this
         screen.onSeen = { yes ->
             if (yes) applyDisplayRefreshRate()
-            session.seen(yes)
+            // The page before this one can lose its surface after this one has got its own; Windows would stop drawing.
+            if (session.page === this) session.seen(yes)
         }
         screen.onTouch = { ms, fingers -> session.link?.touch(ms, fingers) }
         session.onNewFrame = { f, part ->
@@ -317,12 +319,16 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         super.onDestroy()
         updater.onActivityDestroyed(this)
-        session.onState = {}
-        session.onNewColors = {}
-        session.onSoundHint = {}
-        session.camera.onAsk = {}
-        session.wifi.onAsk = {}
-        session.onNewFrame = { _, _ -> }
+        // Android may end this page only after it has made the next one, as when the app is opened after an update: that one listens then.
+        if (session.page === this) {
+            session.page = null
+            session.onState = {}
+            session.onNewColors = {}
+            session.onSoundHint = {}
+            session.camera.onAsk = {}
+            session.wifi.onAsk = {}
+            session.onNewFrame = { _, _ -> }
+        }
         screen.release()
     }
 

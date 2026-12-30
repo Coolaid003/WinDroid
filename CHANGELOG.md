@@ -2,6 +2,14 @@
 
 Versions before 0.7.3 were never published; they are listed so that the numbers make sense.
 
+## 0.7.10
+
+- **Camera and Camera+ open again when the GPU draws apps**: no more `0x887A0004`. Preview, photos and changing the camera work. Recording
+  video still does not.
+- **No more black screen for a second or two** in Word, Camera and other apps when the GPU draws apps.
+- **Missing text is back**: Excel's column letters and lower row numbers, and in some environments Word's text and some icons.
+- **Windows no longer stays black after an update** that was installed while it was running.
+
 ## 0.7.9
 
 - **Microsoft Edge is back**: Windows' own browser opens web pages and is the default for links, `.htm` and `.pdf`.
