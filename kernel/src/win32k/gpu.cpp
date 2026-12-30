@@ -277,16 +277,12 @@ NTSTATUS gpu_escape(Escape& e) {
         return st::SUCCESS;
     case Escape::Wait: return wait(*l, e);
     case Escape::Unfit: return unfit(*l, e.a);
-    case Escape::Copy: {
-        if (!e.a || e.a > (64u << 20) || !e.p) return st::INVALID_PARAMETER;
+    case Escape::Copy: {  // for a 32-bit program, whose own memcpy is translated. All of both ranges has to be the program's
+        CopyArgs args;
         auto& as = AddressSpace::get();
-        if (!as.readable(e.p, sizeof(CopyArgs))) return st::ACCESS_VIOLATION;
-        CopyArgs args{};
+        if (!e.a || !as.readable(e.p, sizeof args)) return st::INVALID_PARAMETER;
         std::memcpy(&args, gp<const void>(e.p), sizeof args);
-        if (!args.dst || !args.src) return st::INVALID_PARAMETER;
-        const bool src_ok = in_session(args.src) || as.readable(args.src, e.a);
-        const bool dst_ok = in_session(args.dst) || as.writable(args.dst, e.a);
-        if (!src_ok || !dst_ok) return st::ACCESS_VIOLATION;
+        if (!as.readable(args.src, e.a) || !as.writable(args.dst, e.a)) return st::ACCESS_VIOLATION;
         std::memcpy(gp<void>(args.dst), gp<const void>(args.src), e.a);
         return st::SUCCESS;
     }

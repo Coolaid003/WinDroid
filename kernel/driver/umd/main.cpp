@@ -4,6 +4,8 @@
 #include <math.h>
 #include <string.h>
 
+#include <algorithm>
+
 #include "client.hpp"
 #include "ddi.hpp"
 
@@ -36,13 +38,12 @@ struct Surface {  // of a resource that is shown: a copy the kernel can read
     HANDLE resource = nullptr;  // the runtime's, when the kernel knows it as a resource
     UINT allocation = 0;
     u32 pitch = 0;
-    u8* shared = nullptr;  // where the kernel keeps it for other processes too, WARP among them; then without `memory`
+    u8* shared = nullptr;  // where the kernel keeps it for other processes too, WARP among them; then without `memory`,
+    SharedImage* image = nullptr;  // but with this
 };
 struct Resource {
     u32 id;
     bool buffer, staging;
-    bool external_shared;  // opened from another process (e.g. dwm.exe reading app swap chains)
-    bool ext_dirty;        // external_shared resource was written to on GPU and needs readback on Flush
     u8 usage;
     bool gpu_writes;  // the GPU may have written to it since the processor did
     u32 bytes;        // of a buffer, or of a staging texture in all
@@ -51,7 +52,6 @@ struct Resource {
     Slice memory;     // a buffer's, a staging or dynamic texture's
     u32 busy;         // the last submission that uses a staging resource
     u32 mapped;       // which part of a dynamic texture
-    u32 sync_frame;   // last Device::frame_no when external_shared pixels were uploaded to GPU
     Surface* surface;
 
     struct Part { u32 offset, w, h, d, row, slice; };
@@ -91,6 +91,12 @@ struct ViewObject {
 struct Numbered {
     u32 id;
 };
+// A shared texture in the pipeline: `where` is the stage that reads it, or one of these.
+enum { ReadByCompute = 5, DrawnTo, DrawUav, ComputeUav };
+struct Bound {
+    Resource* r;
+    u32 where, slot;
+};
 struct Query {
     u32 id, kind;
     u32 serial;
@@ -109,10 +115,7 @@ struct Device {
     bool skip;               // a predicate says not to draw
     Resource* streams[4];
     Resource* vertices;      // in slot 0, for DrawAuto
-    Resource* rtvs[8];       // currently bound render targets (for shared-texture dirty tracking)
-    Resource* om_uavs[64];   // currently bound OM unordered access views
-    u32 om_uav_count;
-    Resource* cs_uav_res[64];  // currently bound CS unordered access views
+    std::vector<Bound>* bound;  // the shared textures in the pipeline: nearly always few or none
     UINT vertex_stride, vertex_offset;
     Slice frame;             // where a frame comes back that goes to the window manager: one is enough, a present waits for it
 
@@ -214,100 +217,123 @@ void move_buffer(Use& u, Resource& r) {
 
 struct AllocationInfo { UINT handle; const void* memory; void* data; UINT size, source, flags; };
 struct AllocateArgs { const void* data; UINT size; HANDLE resource; UINT kernel_resource, count; AllocationInfo* infos; };
-// The images that this process shares, by where the kernel keeps them. Another device of the process that opens one gets the
-// same image: all its devices draw through one Vulkan process, in the order of their calls. The client's lock guards it.
+}  // namespace
+// A texture that processes share, whoever made it. Each process draws to an image of its own on the GPU, and what all see is
+// the kernel's memory, in WARP's layout. The image goes to the memory with a flush or a present, and the memory to the image when
+// it has become newer (SharedTail). Another device of this process that opens the texture gets the same image: all its devices
+// draw through one Vulkan process, in the order of their calls. The client has the list, under its lock.
 struct SharedImage {
-    u8* at;
-    u32 id, users;
-    u32 width, height, pitch;
-    bool dirty;
+    u64 key;                // SharedTail::id
+    std::vector<u8*> seen;  // where this process sees the memory; a 32-bit one elsewhere each time it opens the texture
+    u32 id, width, height, pitch;
+    u32 tail;     // where the SharedTail is
+    u32 changes;  // what it said when the memory and the image were the same
+    bool drawn;   // the image is newer than the memory
+    bool shown;   // a buffer of a swap chain: others look at it after a present, not after each flush
+    volatile SharedTail& state() const { return *reinterpret_cast<volatile SharedTail*>(seen.back() + tail); }
 };
-std::vector<SharedImage> g_shared;
-std::vector<Resource*> g_ext_dirty;
-SharedImage* shared_image(u8* at) {
-    for (auto& s : g_shared) if (s.at == at) return &s;
+namespace {
+SharedImage* shared_image(Client& c, u64 key) {
+    for (auto* s : c.shared) if (s->key == key) return s;
     return nullptr;
 }
-void touch_shared(Resource* r) {
-    if (!r || r->buffer || !r->surface || !r->surface->shared) return;
-    if (r->external_shared) {
-        if (!r->ext_dirty) {
-            r->ext_dirty = true;
-            g_ext_dirty.push_back(r);
-        }
-        return;
-    }
-    if (auto* s = shared_image(r->surface->shared)) s->dirty = true;
+SharedImage* shared_image(const Resource& r) { return !r.buffer && r.surface ? r.surface->image : nullptr; }
+
+// Before the GPU reads a texture or draws to a part of it. A texture that only this process has costs nothing here.
+void refresh(Use& u, const Resource& r) {
+    auto* s = shared_image(r);
+    if (!s || s->drawn) return;
+    // In this order: what stops drawing in between has counted a change before.
+    const bool drawing = __atomic_load_n(&s->state().drawing, __ATOMIC_SEQ_CST);
+    const u32 now = __atomic_load_n(&s->state().changes, __ATOMIC_SEQ_CST);
+    if (now == s->changes && !drawing) return;
+    s->changes = now;
+    upload(u, r, 0, nullptr, s->seen.back(), s->pitch, s->pitch * s->height);
 }
-void touch_view_shared(Handle v) {
-    if (v.p) touch_shared(static_cast<ViewObject*>(v.p)->of);
+// Before a command that draws to it, all or a part.
+void draws_to(Use& u, const Resource& r, bool all = false) {
+    auto* s = shared_image(r);
+    if (!s) return;
+    if (!all) refresh(u, r);
+    s->drawn = true;
 }
-void sync_shared(Use& u, u8* only_at = nullptr) {
-    struct Target { u8* at; u32 id, width, height, pitch; bool* dirty_flag; Resource* ext_res; };
-    std::vector<Target> targets;
-    for (auto& s : g_shared) {
-        if (!s.dirty || !s.at || !s.id) continue;
-        if (only_at && s.at != only_at) continue;
-        if (!s.pitch || !s.height) { s.dirty = false; continue; }
-        targets.push_back({s.at, s.id, s.width, s.height, s.pitch, &s.dirty, nullptr});
+void draws_to(Use& u, Handle view, bool all = false) {
+    if (view.p) draws_to(u, *static_cast<ViewObject*>(view.p)->of, all);
+}
+// Before a draw, or a dispatch.
+void use_bound(Use& u, bool compute) {
+    for (auto& b : *u.d.bound) {
+        if ((b.where == ReadByCompute || b.where == ComputeUav) != compute) continue;
+        b.where <= ReadByCompute ? refresh(u, *b.r) : draws_to(u, *b.r);
     }
-    for (Resource* r : g_ext_dirty) {
-        if (!r->ext_dirty || !r->surface || !r->surface->shared || !r->id) continue;
-        if (only_at && r->surface->shared != only_at) continue;
-        if (!r->surface->pitch || !r->height) { r->ext_dirty = false; continue; }
-        targets.push_back({r->surface->shared, r->id, r->width, r->height, r->surface->pitch, &r->ext_dirty, r});
-    }
-    if (targets.empty()) return;
-    if (targets.size() == 1) {
-        auto& t = targets[0];
-        const u32 size = t.pitch * t.height;
-        Slice& to = u.d.frame;
-        if (to.size < size) u.c.give(to), to = u.c.take(size, Readback);
-        if (!to) return;
+}
+void unbind(Device& d, u32 where, u32 start, u32 n) {
+    if (!d.bound->empty()) std::erase_if(*d.bound, [&](auto& b) { return b.where == where && b.slot - start < n; });
+}
+void bind(Device& d, u32 where, u32 slot, Handle view) {
+    auto* r = view.p ? static_cast<ViewObject*>(view.p)->of : nullptr;
+    if (r && shared_image(*r)) d.bound->push_back({r, where, slot});
+}
+
+// Copies these images to where the other processes see them, and waits until they are there.
+bool publish(Use& u, SharedImage* const* list, size_t n) {
+    std::vector<Slice> to;
+    for (size_t i = 0; i < n; ++i) {
+        auto& s = *list[i];
+        const u32 size = s.pitch * s.height;
+        if (!i && u.d.frame.size < size) u.c.give(u.d.frame), u.d.frame = u.c.take(size, Readback);
+        Slice at = i ? u.c.take(size, Readback) : u.d.frame;
+        if (!at) break;
         auto& k = u.add<PresentCmd>(Op::Present);
-        k.image = t.id, k.layer = 0, k.to = to.place(), k.pitch = t.pitch, k.width = t.width, k.height = t.height;
+        k.image = s.id, k.layer = 0, k.to = at.place(), k.pitch = s.pitch, k.width = s.width, k.height = s.height;
         u.c.push();
-        if (u.c.wait(u.c.serial()) && !u.c.lost()) {
-            u.c.fast_copy(t.at, u.c.at(to), size);
-            *t.dirty_flag = false;
-            if (t.ext_res) {
-                for (size_t i = 0; i < g_ext_dirty.size(); ++i)
-                    if (g_ext_dirty[i] == t.ext_res) { g_ext_dirty[i] = g_ext_dirty.back(); g_ext_dirty.pop_back(); break; }
-            }
+        to.push_back(at);
+    }
+    const bool there = !to.empty() && u.c.wait(u.c.serial()) && !u.c.lost();
+    for (size_t i = 0; i < to.size(); ++i) {
+        auto& s = *list[i];
+        if (there) {
+            u.c.fast_copy(s.seen.back(), u.c.at(to[i]), s.pitch * s.height);
+            s.changes = __atomic_add_fetch(&s.state().changes, 1, __ATOMIC_ACQ_REL);
+            s.drawn = false;
         }
-        return;
+        if (i) u.c.give(to[i]);
     }
-    struct Pending { Target t; Slice buf; u32 size; };
-    std::vector<Pending> batch;
-    batch.reserve(targets.size());
-    for (auto& t : targets) {
-        const u32 size = t.pitch * t.height;
-        Slice buf = u.c.take(size, Readback);
-        if (!buf) break;
-        auto& k = u.add<PresentCmd>(Op::Present);
-        k.image = t.id, k.layer = 0, k.to = buf.place(), k.pitch = t.pitch, k.width = t.width, k.height = t.height;
-        u.c.push();
-        batch.push_back({t, buf, size});
-    }
-    if (batch.empty()) return;
-    const bool ok = u.c.wait(u.c.serial()) && !u.c.lost();
-    for (auto& p : batch) {
-        if (ok) {
-            u.c.fast_copy(p.t.at, u.c.at(p.buf), p.size);
-            *p.t.dirty_flag = false;
-            if (p.t.ext_res) {
-                for (size_t i = 0; i < g_ext_dirty.size(); ++i)
-                    if (g_ext_dirty[i] == p.t.ext_res) { g_ext_dirty[i] = g_ext_dirty.back(); g_ext_dirty.pop_back(); break; }
-            }
-        }
-        u.c.give(p.buf);
-    }
+    return there && to.size() == n;
 }
+// Whether other processes may look at the memory once this one has flushed. Not at a swap chain's buffers: those are theirs with a
+// present. And not at a texture that one device of this process has made for another, which has the image itself: so Start gets
+// its moving ring, 30 times a second. Should another process open that later, it sees it from the next flush on.
+bool for_others(const SharedImage& s) { return !s.shown && (s.seen.size() < 2 || s.state().outside); }
+// With a flush: from then on others may count on what has been drawn, and they are not made to wait for the GPU by anybody.
+void publish_drawn(Use& u) {
+    std::vector<SharedImage*> list;
+    for (auto* s : u.c.shared)
+        if (s->drawn && for_others(*s)) list.push_back(s);
+    if (!list.empty()) publish(u, list.data(), list.size());
+}
+
 HRESULT lock_shared(Device& d, Surface& s) {
     struct { UINT allocation, data, pages; const UINT* list; void* memory; UINT flags; } lock{s.allocation, 0, 0, nullptr, nullptr, 0};
     HRESULT e = reinterpret_cast<HRESULT (*)(HANDLE, void*)>(d.kernel[7])(d.runtime.p, &lock);
     s.shared = static_cast<u8*>(lock.memory);
     return e >= 0 && !s.shared ? E_OUTOFMEMORY : e;
+}
+u32 shared_size(u32 pitch, u32 height) { return pitch * ((height + 1) & ~1u); }  // WARP rounds the height up as well
+// The entry for the texture that this surface is: a new one, without an image, if this process does not have it yet.
+SharedImage* share_image(Client& c, Surface& to, const Resource& r, u32 size) {
+    const u32 tail = u32(shared_tail_at(size));
+    // A kernel from before this driver (the image can be newer than the app) has a page free there, with noughts: then this process
+    // knows its own textures by their place, and what others draw is not seen.
+    const u64 id = reinterpret_cast<SharedTail*>(to.shared + tail)->id, key = id ? id : u64(reinterpret_cast<uintptr_t>(to.shared));
+    auto* s = shared_image(c, key);
+    if (!s) {
+        s = new SharedImage{key, {}, 0, r.width, r.height, to.pitch, tail, 0, false, false};
+        c.shared.push_back(s);
+    }
+    s->seen.push_back(to.shared);
+    if (s->seen.size() == 1) s->changes = __atomic_load_n(&s->state().changes, __ATOMIC_ACQUIRE);
+    return to.image = s;
 }
 // What dwm.exe opens: it draws with WARP, so the kernel gets the description that d3d10warp.dll gives of a texture of its
 // own, and memory of the kernel's in WARP's layout, line after line.
@@ -315,7 +341,7 @@ HRESULT make_shared(Device& d, Resource& r, HANDLE runtime, UINT bind) {
     auto* s = new Surface;
     s->pitch = ((r.width + 1) & ~1u) * 4;  // WARP computes this itself, from an even width and height, and ignores ours
     s->resource = runtime;
-    UINT what[24] = {3, r.width, r.height, 1, r.format, s->pitch, s->pitch * ((r.height + 1) & ~1u), 1, 1, 0, bind, 1};
+    UINT what[24] = {3, r.width, r.height, 1, r.format, s->pitch, shared_size(s->pitch, r.height), 1, 1, 0, bind, 1};
     what[22] = 0x80;
     AllocationInfo info{0, nullptr, what, sizeof what, 0, 0};
     AllocateArgs al{nullptr, 0, runtime, 0, 1, &info};
@@ -423,7 +449,10 @@ void create_resource(Handle h, const CreateResourceArgs* a, Handle to, Handle ru
         } else if (HRESULT e = make_shared(dev(h), r, runtime.p, a->bind); e < 0) dev(h).error(e);
         else {
             Use u(h);
-            g_shared.push_back({r.surface->shared, r.id, 1, r.width, r.height, r.surface->pitch, a->data != nullptr});
+            auto* s = share_image(u.c, *r.surface, r, shared_size(r.surface->pitch, r.height));
+            s->id = r.id;
+            s->drawn = a->data != nullptr;
+            s->shown = a->bind & 0x80;
         }
     }
 }
@@ -434,40 +463,35 @@ void open_resource(Handle h, const OpenArgs* a, Handle to, Handle runtime) {
     auto& r = *static_cast<Resource*>(to.p);
     memset(&r, 0, sizeof r);
     const UINT* what = a->count == 1 && a->infos->size >= 24 * 4 ? static_cast<const UINT*>(a->infos->data) : nullptr;
-    if (!what || what[0] != 3) return dev(h).error(E_NOTIMPL);
+    // The kernel gives the description by who made it, WARP or this driver, and the memory is as large as it says.
+    const auto f = format_info(what ? what[4] : 0);
+    if (!what || what[0] != 3 || !what[1] || !what[2] || what[3] != 1 || what[7] != 1 || what[8] != 1 || !f.bytes || f.block != 1 ||
+        what[5] < u64(what[1]) * f.bytes || u64(what[5]) * what[2] > what[6]) {
+        say("[pntd3d] a shared texture of this kind cannot be opened: format %u, %u levels", what ? what[4] : 0, what ? what[7] : 0);
+        return dev(h).error(E_NOTIMPL);
+    }
     r.width = what[1], r.height = what[2], r.format = what[4], r.dimension = kTexture2D;
     r.depth = r.mips = r.layers = r.samples = 1;
     r.bind = (what[10] & 0x7F) | (what[10] & 0x100 ? 0x80 : 0);
     r.surface = new Surface;
-    auto fi = format_info(r.format);
-    const u32 min_pitch = ((r.width + 1) & ~1u) * max_u(1, fi.bytes);
-    r.surface->pitch = what[5] >= r.width * max_u(1, fi.bytes) ? what[5] : min_pitch;
-    r.surface->resource = runtime.p, r.surface->allocation = a->infos->allocation;
-    HRESULT e = lock_shared(dev(h), *r.surface);
-    if (e >= 0) {
-        Use u(h);
-        if (auto* s = shared_image(r.surface->shared)) {
-            r.id = s->id, ++s->users;
-        } else if (r.width && r.height && r.format && fi.bytes) {
-            // Cross-process shared texture (e.g., dwm.exe opening an app's swap chain): back it with a GPU image
-            // and upload fresh pixels from the shared session memory once per compositor frame when sampled/copied.
-            r.id = u.c.new_id(Images);
-            r.external_shared = true;
-            r.sync_frame = ~0u;
-            auto& k = u.add<ImageCmd>(Op::CreateImage);
-            k.id = r.id, k.format = r.format, k.dimension = 2;
-            k.width = r.width, k.height = r.height, k.depth = 1, k.mips = 1, k.layers = 1, k.samples = 1;
-            k.bind = r.bind | 0x08;  // ShaderResource
-            k.misc = 0;
-            u.c.push();
-        } else {
-            e = E_NOTIMPL;
-        }
-    }
-    if (e < 0) {
+    r.surface->pitch = what[5], r.surface->resource = runtime.p, r.surface->allocation = a->infos->allocation;
+    if (HRESULT e = lock_shared(dev(h), *r.surface); e < 0) {
         say("[pntd3d] a shared texture %ux%u cannot be opened: %08x", r.width, r.height, unsigned(e));
-        dev(h).error(e);
+        return dev(h).error(e);
     }
+    Use u(h);
+    auto* s = share_image(u.c, *r.surface, r, what[6]);
+    if (!s->id) {  // another process has made it
+        s->id = u.c.new_id(Images);
+        --s->changes;  // nothing is in the image yet
+        auto& k = u.add<ImageCmd>(Op::CreateImage);
+        k.id = s->id, k.format = r.format, k.dimension = 2;
+        k.width = r.width, k.height = r.height, k.depth = k.mips = k.layers = k.samples = 1;
+        k.bind = r.bind | 8;  // a shader resource, whatever else
+        k.misc = 0;
+        u.c.push();
+    }
+    r.id = s->id;
 }
 void destroy_resource(Handle h, Handle o) {
     auto& r = *static_cast<Resource*>(o.p);
@@ -478,21 +502,13 @@ void destroy_resource(Handle h, Handle o) {
         for (auto& s : u.d.streams)
             if (s == &r) s = nullptr;
         if (u.d.vertices == &r) u.d.vertices = nullptr;
-        for (auto& rt : u.d.rtvs)
-            if (rt == &r) rt = nullptr;
-        for (auto& uav : u.d.om_uavs)
-            if (uav == &r) uav = nullptr;
-        for (auto& uav : u.d.cs_uav_res)
-            if (uav == &r) uav = nullptr;
-        if (r.ext_dirty) {
-            for (size_t i = 0; i < g_ext_dirty.size(); ++i)
-                if (g_ext_dirty[i] == &r) { g_ext_dirty[i] = g_ext_dirty.back(); g_ext_dirty.pop_back(); break; }
-            r.ext_dirty = false;
-        }
+        std::erase_if(*u.d.bound, [&](auto& b) { return b.r == &r; });
         u.c.give(r.written);
-        if (auto* s = r.id && r.surface && r.surface->shared ? shared_image(r.surface->shared) : nullptr) {
-            if (--s->users) r.id = 0;  // another device still has it
-            else *s = g_shared.back(), g_shared.pop_back();
+        if (auto* s = shared_image(r)) {
+            auto at = std::find(s->seen.begin(), s->seen.end(), r.surface->shared);
+            if (at != s->seen.end()) s->seen.erase(at);
+            if (!s->seen.empty()) r.id = 0;  // another device still has it
+            else std::erase(u.c.shared, s), delete s;
         }
         if (r.id) {
             u.object(r.buffer ? Op::DestroyBuffer : Op::DestroyImage, r.id);
@@ -550,8 +566,8 @@ void unmap(Handle h, Handle o, UINT sub) {
     if (r.buffer || r.staging) return;
     Use u(h);  // a dynamic texture
     auto p = r.linear(sub);
+    draws_to(u, r, true);
     transfer(u, Op::ImageUpload, r, sub, 0, 0, 0, p.w, p.h, p.d, r.memory.place(p.offset), p.row, p.slice);
-    touch_shared(&r);
 }
 BOOL staging_busy(Handle h, Handle o) {
     Use u(h);
@@ -572,9 +588,8 @@ void update(Handle h, Handle o, UINT sub, const Box* box, const void* data, UINT
     Use u(h);
     auto& r = *static_cast<Resource*>(o.p);
     if (!r.buffer) {
-        upload(u, r, sub, box, data, row, slice);
-        touch_shared(&r);
-        return;
+        draws_to(u, r, !box);
+        return upload(u, r, sub, box, data, row, slice);
     }
     u32 at = box ? u32(box->left) : 0, end = box ? min_u(u32(box->right), r.bytes) : r.bytes;
     if (end <= at) return;
@@ -599,14 +614,7 @@ void update(Handle h, Handle o, UINT sub, const Box* box, const void* data, UINT
     u.c.give(s);
 }
 
-void sync_external(Use& u, Resource& r) {
-    if (!r.external_shared || r.ext_dirty || !r.surface || !r.surface->shared || r.sync_frame == u.c.frame_no) return;
-    r.sync_frame = u.c.frame_no;
-    upload(u, r, 0, nullptr, r.surface->shared, r.surface->pitch, r.surface->pitch * r.height);
-}
-
 void copy_part(Use& u, Resource& to, u32 to_sub, u32 x, u32 y, u32 z, Resource& from, u32 from_sub, const Box* box) {
-    if (!from.buffer) sync_external(u, from);
     if (to.buffer) {
         u32 a = box ? u32(box->left) : 0, b = box ? u32(box->right) : from.bytes;
         b = min_u(b, from.bytes);
@@ -617,6 +625,8 @@ void copy_part(Use& u, Resource& to, u32 to_sub, u32 x, u32 y, u32 z, Resource& 
     Box b = box ? *box : Box{0, 0, 0, INT(p.w), INT(p.h), INT(p.d)};
     if (b.right <= b.left || b.bottom <= b.top || b.back <= b.front) return;
     u32 w = u32(b.right - b.left), h = u32(b.bottom - b.top), d = u32(b.back - b.front);
+    refresh(u, from);
+    draws_to(u, to);
     auto offset = [](const Resource& r, u32 sub, u32 x, u32 y, u32 z, Resource::Part& q) {
         auto f = format_info(r.format);
         q = r.linear(sub);
@@ -645,7 +655,6 @@ void copy_part(Use& u, Resource& to, u32 to_sub, u32 x, u32 y, u32 z, Resource& 
         k.fx = u32(b.left), k.fy = u32(b.top), k.fz = u32(b.front), k.w = w, k.h = h, k.d = d, k.format = 0;
         u.c.push();
     }
-    touch_shared(&to);
 }
 void copy_region(Handle h, Handle to, UINT to_sub, UINT x, UINT y, UINT z, Handle from, UINT from_sub, const Box* box) {
     Use u(h);
@@ -659,12 +668,12 @@ void copy(Handle h, Handle to, Handle from) {
 void resolve(Handle h, Handle to, UINT to_sub, Handle from, UINT from_sub, UINT format) {
     Use u(h);
     auto &t = *static_cast<Resource*>(to.p), &f = *static_cast<Resource*>(from.p);
+    draws_to(u, t);
     auto& k = u.add<CopyImageCmd>(Op::Resolve);
     memset(static_cast<void*>(&k.to), 0, sizeof k - sizeof(Command));
     k.to = t.id, k.to_mip = to_sub % t.mips, k.to_layer = to_sub / t.mips;
     k.from = f.id, k.from_mip = from_sub % f.mips, k.from_layer = from_sub / f.mips, k.format = format;
     u.c.push();
-    touch_shared(&t);
 }
 
 // ---- views ----
@@ -860,6 +869,7 @@ void create_geometry(Handle h, const GeometryArgs* a, Handle to, Handle, const v
 // ---- the pipeline's state ----
 
 enum StageNumber { PS, VS, GS, HS, DS, CS };
+static_assert(int(CS) == int(ReadByCompute));
 
 template <StageNumber S>
 void set_shader(Handle h, Handle o) { Use(h).object(Op::Shader, id_of(o), S); }
@@ -871,12 +881,8 @@ void set_slots(Handle h, UINT start, UINT n, const Handle* o) {
     if (!n) return;
     Use u(h);
     if constexpr (O == Op::Textures) {
-        for (UINT i = 0; i < n; ++i) {
-            if (o[i].p) {
-                auto* v = static_cast<ViewObject*>(o[i].p);
-                if (v->of && v->of->external_shared) sync_external(u, *v->of);
-            }
-        }
+        unbind(u.d, S, start, n);
+        for (UINT i = 0; i < n; ++i) bind(u.d, S, start + i, o[i]);
     }
     auto& k = u.add<BindCmd>(O, n * 4);
     k.stage = S, k.start = start, k.count = n;
@@ -930,24 +936,18 @@ void set_targets(Handle h, const Handle* t, UINT n, UINT, Handle depth, const Ha
     Use u(h);
     auto& k = u.add<TargetsCmd>(Op::Targets);
     memset(k.target, 0, sizeof k - sizeof(Command));
-    memset(u.d.rtvs, 0, sizeof u.d.rtvs);
+    unbind(u.d, DrawnTo, 0, 8), unbind(u.d, DrawUav, 0, 64);
     for (UINT i = 0; i < n && i < 8; ++i) {
         k.target[i] = id_of(t[i]);
-        if (t[i].p) u.d.rtvs[i] = static_cast<ViewObject*>(t[i].p)->of;
+        bind(u.d, DrawnTo, i, t[i]);
     }
     k.depth = id_of(depth);
     k.uav_start = uav_start, k.uav_count = min_u(uav_count, 64);
-    u.d.om_uav_count = k.uav_count;
     for (UINT i = 0; i < k.uav_count; ++i) {
         k.uav[i] = id_of(uav[i]);
         k.counts[i] = counts ? counts[i] : ~0u;
-        if (uav[i].p) {
-            auto* r = static_cast<ViewObject*>(uav[i].p)->of;
-            r->gpu_writes = true;
-            u.d.om_uavs[i] = r;
-        } else {
-            u.d.om_uavs[i] = nullptr;
-        }
+        if (uav[i].p) static_cast<ViewObject*>(uav[i].p)->of->gpu_writes = true;
+        bind(u.d, DrawUav, i, uav[i]);
     }
     u.c.push();
 }
@@ -955,16 +955,12 @@ void set_uavs(Handle h, UINT start, UINT n, const Handle* uav, const UINT* count
     Use u(h);
     auto& k = u.add<UavsCmd>(Op::ComputeUavs);
     for (UINT i = 0; i < 64; ++i) k.counts[i] = ~0u;
+    unbind(u.d, ComputeUav, start, n);
     for (UINT i = 0; i < n && start + i < 64; ++i) {
         u.d.cs_uav[start + i] = id_of(uav[i]);
         k.counts[start + i] = counts ? counts[i] : ~0u;
-        if (uav[i].p) {
-            auto* r = static_cast<ViewObject*>(uav[i].p)->of;
-            r->gpu_writes = true;
-            u.d.cs_uav_res[start + i] = r;
-        } else {
-            u.d.cs_uav_res[start + i] = nullptr;
-        }
+        if (uav[i].p) static_cast<ViewObject*>(uav[i].p)->of->gpu_writes = true;
+        bind(u.d, ComputeUav, start + i, uav[i]);
     }
     k.start = 0, k.count = 64;
     memcpy(k.uav, u.d.cs_uav, sizeof k.uav);
@@ -990,21 +986,13 @@ void set_streams(Handle h, UINT n, UINT, const Handle* o, const UINT* offsets) {
 
 // ---- drawing ----
 
-void touch_bound_targets(Device& d) {
-    for (auto* rt : d.rtvs) touch_shared(rt);
-    for (u32 i = 0; i < d.om_uav_count; ++i) touch_shared(d.om_uavs[i]);
-}
-void touch_bound_compute(Device& d) {
-    for (auto* uav : d.cs_uav_res) touch_shared(uav);
-}
-
 void draw_command(Handle h, Op op, u32 count, u32 instances, u32 start, int base, u32 first) {
     Use u(h);
     if (u.d.skip) return;
+    use_bound(u, false);
     auto& k = u.add<DrawCmd>(op);
     k.count = count, k.instances = instances, k.start = start, k.base = base, k.first_instance = first;
     u.c.push();
-    touch_bound_targets(u.d);
 }
 void draw(Handle h, UINT n, UINT start) { draw_command(h, Op::Draw, n, 1, start, 0, 0); }
 void draw_indexed(Handle h, UINT n, UINT start, INT base) { draw_command(h, Op::DrawIndexed, n, 1, start, base, 0); }
@@ -1013,39 +1001,38 @@ void draw_indexed_instanced(Handle h, UINT n, UINT instances, UINT start, INT ba
 void indirect(Handle h, Op op, Handle b, UINT offset, bool indexed) {
     Use u(h);
     if (u.d.skip) return;
+    use_bound(u, op == Op::DispatchIndirect);
     auto& k = u.add<IndirectCmd>(op);
     k.buffer = id_of(b), k.offset = offset, k.indexed = indexed;
     u.c.push();
-    if (op == Op::DispatchIndirect) touch_bound_compute(u.d);
-    else touch_bound_targets(u.d);
 }
 void draw_indexed_indirect(Handle h, Handle b, UINT offset) { indirect(h, Op::DrawIndirect, b, offset, true); }
 void draw_indirect(Handle h, Handle b, UINT offset) { indirect(h, Op::DrawIndirect, b, offset, false); }
 void dispatch(Handle h, UINT x, UINT y, UINT z) {
     Use u(h);
     if (u.d.skip) return;
+    use_bound(u, true);
     auto& k = u.add<DispatchCmd>(Op::Dispatch);
     k.x = x, k.y = y, k.z = z;
     u.c.push();
-    touch_bound_compute(u.d);
 }
 void dispatch_indirect(Handle h, Handle b, UINT offset) { indirect(h, Op::DispatchIndirect, b, offset, false); }
 void draw_auto(Handle h) {  // as many vertices as stream output has written
     Use u(h);
     if (u.d.skip || !u.d.vertices || !u.d.vertices->written) return;
+    use_bound(u, false);
     auto& k = u.add<CopyCountCmd>(Op::DrawAuto);
     k.counter = u.d.vertices->written.place(), k.offset = u.d.vertex_stride, k.to = u.d.vertex_offset;
     u.c.push();
-    touch_bound_targets(u.d);
 }
 
 void clear_target(Handle h, Handle v, const float* f) {
     Use u(h);
+    draws_to(u, v, true);
     auto& k = u.add<ClearCmd>(Op::ClearTarget);
     k.view = id_of(v), k.flags = 0;
     memcpy(k.f, f, 16);
     u.c.push();
-    touch_view_shared(v);
 }
 void clear_depth(Handle h, Handle v, UINT flags, float depth, u8 stencil) {
     Use u(h);
@@ -1058,16 +1045,15 @@ void clear_depth(Handle h, Handle v, UINT flags, float depth, u8 stencil) {
 template <int Numbers>
 void clear_uav(Handle h, Handle v, const UINT* x) {
     Use u(h);
+    draws_to(u, v, true);
     auto& k = u.add<ClearCmd>(Op::ClearUav);
     k.view = id_of(v), k.flags = Numbers;
     memcpy(k.u, x, 16);
     u.c.push();
-    touch_view_shared(v);
 }
 void generate_mips(Handle h, Handle v) {
     Use u(h);
-    u.object(Op::GenerateMips, id_of(v));
-    touch_view_shared(v);
+    u.object(Op::GenerateMips, id_of(v));  // a shared texture has only one level
 }
 void copy_count(Handle h, Handle to, UINT offset, Handle view) {
     Use u(h);
@@ -1081,7 +1067,7 @@ void copy_count(Handle h, Handle to, UINT offset, Handle view) {
 }
 void flush(Handle h) {
     Use u(h);
-    sync_shared(u);
+    publish_drawn(u);
     u.c.flush();
 }
 
@@ -1159,6 +1145,7 @@ void query_data(Handle h, Handle o, void* data, UINT size, UINT flags) {
     bool ready, lost;
     {
         Use u(h);
+        if (!(flags & 1)) publish_drawn(u);  // this is a flush too
         ready = query_result(u, *static_cast<Query*>(o.p), data, size, !(flags & 1), false);
         lost = u.c.lost();
     }
@@ -1211,6 +1198,7 @@ void destroy_device(Handle h) {
         u.c.flush();
     }
     if (d.present) reinterpret_cast<HRESULT (*)(HANDLE, const HANDLE*)>(d.kernel[15])(d.runtime.p, &d.present);
+    delete d.bound;
     Client::close(d.client);
 }
 void nothing(Handle) {}
@@ -1259,20 +1247,16 @@ HRESULT present(PresentArgs* a) {
         if (HRESULT e = make_surface(d, r, nullptr); e < 0) return e;
     {
         Use u(d);
-        SharedImage* sh = r.surface->shared ? shared_image(r.surface->shared) : nullptr;
-        if (!sh || sh->dirty) {
-            Slice& to = r.surface->shared ? d.frame : r.surface->memory;
-            const u32 size = r.surface->pitch * r.height;
-            if (r.surface->shared && to.size < size) u.c.give(to), to = u.c.take(size, Readback);
-            if (!to) return E_OUTOFMEMORY;
+        if (auto* s = r.surface->image) {
+            s->shown = true;
+            if (s->drawn && !publish(u, &s, 1)) return u.c.lost() ? d.removed() : E_OUTOFMEMORY;
+        } else {
+            if (!r.surface->memory) return E_OUTOFMEMORY;
             auto& k = u.add<PresentCmd>(Op::Present);
-            k.image = r.id, k.layer = a->from_sub / r.mips, k.to = to.place(), k.pitch = r.surface->pitch, k.width = r.width, k.height = r.height;
+            k.image = r.id, k.layer = a->from_sub / r.mips, k.to = r.surface->memory.place(), k.pitch = r.surface->pitch, k.width = r.width, k.height = r.height;
             u.c.push();
             if (!u.c.wait(u.c.serial()) || u.c.lost()) return d.removed();
-            if (r.surface->shared) u.c.fast_copy(r.surface->shared, u.c.at(to), size);
-            if (sh) sh->dirty = false;
         }
-        if (++u.c.frame_no == ~0u) u.c.frame_no = 1;
     }
     PresentCallbackArgs p;
     memset(&p, 0, sizeof p);
@@ -1291,15 +1275,13 @@ struct RotateArgs { Handle device; const Handle* resources; UINT count; };
 HRESULT rotate(RotateArgs* a) {
     auto surface = [&](UINT i) { return static_cast<Resource*>(a->resources[i].p)->surface; };
     for (UINT i = 0; i < a->count; ++i)
-        if (!surface(i) || !surface(i)->shared) return S_OK;
+        if (!surface(i) || !surface(i)->image) return S_OK;
+    Use u(a->device);
     for (UINT i = 0; i + 1 < a->count; ++i) {
         auto &x = *surface(i), &y = *surface(i + 1);  // `resource` stays: the runtime frees its own allocations by it
-        Use u(a->device);
-        if (auto *p = shared_image(x.shared), *q = shared_image(y.shared); p && q) {
-            std::swap(p->id, q->id);
-            std::swap(p->dirty, q->dirty);
-        }
-        std::swap(x.allocation, y.allocation), std::swap(x.shared, y.shared);
+        std::swap(x.image->id, y.image->id);
+        x.image->drawn = y.image->drawn = true;  // each image is at another picture's place now
+        std::swap(x.allocation, y.allocation), std::swap(x.shared, y.shared), std::swap(x.image, y.image);
     }
     return S_OK;
 }
@@ -1319,21 +1301,20 @@ HRESULT residency(ResidencyArgs* a) {
 struct ResolveSharedArgs { Handle device, resource; };
 HRESULT resolve_shared(ResolveSharedArgs* a) {
     Use u(a->device);
-    auto* r = static_cast<Resource*>(a->resource.p);
-    if (r && r->surface && r->surface->shared) sync_shared(u, r->surface->shared);
+    auto* s = a->resource.p ? shared_image(*static_cast<Resource*>(a->resource.p)) : nullptr;
+    if (s && s->drawn && for_others(*s) && !publish(u, &s, 1) && u.c.lost()) return u.d.removed();
     return S_OK;
 }
 struct BltArgs { Handle device, to; UINT to_sub, left, top, right, bottom; Handle from; UINT from_sub, flags, rotate; };
 HRESULT blt(BltArgs* a) {
     Use u(a->device);
     auto &t = *static_cast<Resource*>(a->to.p), &f = *static_cast<Resource*>(a->from.p);
-    sync_external(u, f);
     if (f.samples > 1 && t.samples == 1) {
+        draws_to(u, t);
         auto& k = u.add<CopyImageCmd>(Op::Resolve);
         memset(static_cast<void*>(&k.to), 0, sizeof k - sizeof(Command));
         k.to = t.id, k.to_mip = a->to_sub % t.mips, k.to_layer = a->to_sub / t.mips, k.from = f.id, k.from_layer = a->from_sub / f.mips;
         u.c.push();
-        touch_shared(&t);
     } else {
         copy_part(u, t, a->to_sub, a->left, a->top, 0, f, a->from_sub, nullptr);
     }
@@ -1357,6 +1338,7 @@ HRESULT create_device(Handle, CreateDeviceArgs* a) {
     d.core = a->core;
     d.kernel = a->kernel;
     d.callbacks = a->core_callbacks;
+    d.bound = new std::vector<Bound>;
     {
         Locked l(*client);
         d.context = client->new_id(Contexts);
@@ -1370,7 +1352,7 @@ HRESULT create_device(Handle, CreateDeviceArgs* a) {
         u64 address;
     } ctx = {};
     HRESULT e = reinterpret_cast<HRESULT (*)(HANDLE, void*)>(d.kernel[14])(d.runtime.p, &ctx);
-    if (e < 0) return Client::close(client), e;
+    if (e < 0) return delete d.bound, Client::close(client), e;
     d.present = ctx.context;
 
     void** t = a->funcs;

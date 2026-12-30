@@ -11,6 +11,7 @@ using gpu::u64;
 using gpu::u8;
 
 void say(const char* f, ...);
+struct SharedImage;
 
 // Memory both the program and the GPU see.
 struct Slice {
@@ -60,8 +61,8 @@ public:
 
     u32 new_id(int table);
     void free_id(int table, u32 id) { ids_[table].free.push_back(id); }
-    u32 context = 0;   // whose commands these are
-    u32 frame_no = 1;  // bumped on each Present across all devices sharing this Client
+    u32 context = 0;  // whose commands these are
+    std::vector<SharedImage*> shared;  // the textures that other processes see too, each once (main.cpp)
 
 private:
     bool connect();
