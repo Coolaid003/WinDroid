@@ -202,23 +202,16 @@ static u64 alloc_guest(u64 size, u32 prot = PAGE_READWRITE) {
     return base;
 }
 
-static u64 load_file_readonly(const std::string& host, u64* size_out = nullptr) {
-    int fd = ::open(host.c_str(), O_RDONLY | O_CLOEXEC);
+// A view of the file, as Windows gives of its tables: all processes share the pages.
+static u64 map_file_readonly(const std::string& host) {
+    const int fd = ::open(host.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return 0;
     struct stat sb;
-    fstat(fd, &sb);
-    u64 base = alloc_guest(std::max<u64>(sb.st_size, 1));
-    u64 off = 0;
-    while (off < static_cast<u64>(sb.st_size)) {
-        ssize_t n = pread(fd, gp<void>(base + off), sb.st_size - off, off);
-        if (n <= 0) break;
-        off += n;
-    }
+    u64 base = 0;
+    if (fstat(fd, &sb) != 0 || sb.st_size <= 0 ||
+        !nt_success(AddressSpace::get().map_view(base, static_cast<u64>(sb.st_size), MEM_MAPPED, PAGE_READONLY, fd, 0, true, nullptr, wow::zero_bits())))
+        base = 0;
     close(fd);
-    u64 b = base, s = std::max<u64>(sb.st_size, 1);
-    u32 old;
-    AddressSpace::get().protect(b, s, PAGE_READONLY, old);
-    if (size_out) *size_out = sb.st_size;
     return base;
 }
 
@@ -227,128 +220,6 @@ static std::string system32_file(const char* name) {
     resolve_nt_path(u"\\??\\C:\\Windows\\System32\\" + widen(name), rp);
     return rp.exists ? rp.host : std::string();
 }
-
-// Session-shared cache for immutable PEB boot tables (redirected .apiset, code page .NLS, l_intl.nls)
-// so child processes copy from RAM instead of re-opening, parsing PE headers, and redirecting on every spawn.
-namespace {
-
-struct SharedBootBlob {
-    std::atomic<u32> state{0};  // 0 = empty, 2 = ready
-    u32 tag = 0;                // code page number for NLS slots
-    u64 addr = 0;
-    u64 size = 0;
-};
-
-struct SharedBootCache {
-    SharedBootBlob apiset;
-    SharedBootBlob l_intl;
-    static constexpr u32 kMaxNls = 4;
-    std::atomic<u32> nls_count{0};
-    SharedBootBlob nls[kMaxNls];
-};
-
-u64 copy_readonly_to_guest(const void* src, u64 size) {
-    u64 base = alloc_guest(std::max<u64>(size, 1));
-    if (size) std::memcpy(gp<void>(base), src, size);
-    u64 b = base, s = std::max<u64>(size, 1);
-    u32 old;
-    AddressSpace::get().protect(b, s, PAGE_READONLY, old);
-    return base;
-}
-
-u64 load_shared_apiset() {
-    if (win32k::session_active()) {
-        auto& cache = win32k::shared_state<SharedBootCache>(win32k::SLOT_BOOT_CACHE);
-        if (cache.apiset.state.load(std::memory_order_acquire) == 2 && cache.apiset.addr && cache.apiset.size) {
-            return copy_readonly_to_guest(reinterpret_cast<const void*>(cache.apiset.addr), cache.apiset.size);
-        }
-        auto apiset = pe_section_bytes(system32_file("apisetschema.dll"), ".apiset");
-        if (apiset.empty()) fatal("cannot read the API set schema");
-        redirect_api_sets(apiset);
-        {
-            win32k::UserGuard g;
-            if (cache.apiset.state.load(std::memory_order_relaxed) == 0) {
-                if (u64 block = win32k::shm_alloc(apiset.size())) {
-                    std::memcpy(reinterpret_cast<void*>(block), apiset.data(), apiset.size());
-                    cache.apiset.addr = block;
-                    cache.apiset.size = apiset.size();
-                    cache.apiset.state.store(2, std::memory_order_release);
-                }
-            }
-        }
-        return copy_readonly_to_guest(apiset.data(), apiset.size());
-    }
-    auto apiset = pe_section_bytes(system32_file("apisetschema.dll"), ".apiset");
-    if (apiset.empty()) fatal("cannot read the API set schema");
-    redirect_api_sets(apiset);
-    return copy_readonly_to_guest(apiset.data(), apiset.size());
-}
-
-u64 load_shared_nls(u32 cp, const char* filename) {
-    if (!win32k::session_active()) return load_file_readonly(system32_file(filename));
-    auto& cache = win32k::shared_state<SharedBootCache>(win32k::SLOT_BOOT_CACHE);
-    if (cp == 0) {
-        if (cache.l_intl.state.load(std::memory_order_acquire) == 2 && cache.l_intl.addr && cache.l_intl.size)
-            return copy_readonly_to_guest(reinterpret_cast<const void*>(cache.l_intl.addr), cache.l_intl.size);
-    } else {
-        const u32 n = std::min(cache.nls_count.load(std::memory_order_acquire), SharedBootCache::kMaxNls);
-        for (u32 i = 0; i < n; ++i) {
-            if (cache.nls[i].state.load(std::memory_order_acquire) == 2 && cache.nls[i].tag == cp && cache.nls[i].addr && cache.nls[i].size)
-                return copy_readonly_to_guest(reinterpret_cast<const void*>(cache.nls[i].addr), cache.nls[i].size);
-        }
-    }
-
-    const std::string host = system32_file(filename);
-    int fd = ::open(host.c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return 0;
-    struct stat sb;
-    if (fstat(fd, &sb) != 0 || sb.st_size <= 0) {
-        close(fd);
-        return 0;
-    }
-    const u64 sz = static_cast<u64>(sb.st_size);
-    std::vector<u8> buf(sz);
-    u64 off = 0;
-    while (off < sz) {
-        ssize_t r = pread(fd, buf.data() + off, sz - off, off);
-        if (r <= 0) break;
-        off += static_cast<u64>(r);
-    }
-    close(fd);
-    if (off != sz) return 0;
-
-    {
-        win32k::UserGuard g;
-        if (cp == 0) {
-            if (cache.l_intl.state.load(std::memory_order_relaxed) == 0) {
-                if (u64 block = win32k::shm_alloc(sz)) {
-                    std::memcpy(reinterpret_cast<void*>(block), buf.data(), sz);
-                    cache.l_intl.addr = block;
-                    cache.l_intl.size = sz;
-                    cache.l_intl.state.store(2, std::memory_order_release);
-                }
-            }
-        } else {
-            const u32 cur = cache.nls_count.load(std::memory_order_relaxed);
-            bool exists = false;
-            for (u32 i = 0; i < cur; ++i)
-                if (cache.nls[i].tag == cp) exists = true;
-            if (!exists && cur < SharedBootCache::kMaxNls) {
-                if (u64 block = win32k::shm_alloc(sz)) {
-                    std::memcpy(reinterpret_cast<void*>(block), buf.data(), sz);
-                    cache.nls[cur].tag = cp;
-                    cache.nls[cur].addr = block;
-                    cache.nls[cur].size = sz;
-                    cache.nls[cur].state.store(2, std::memory_order_release);
-                    cache.nls_count.store(cur + 1, std::memory_order_release);
-                }
-            }
-        }
-    }
-    return copy_readonly_to_guest(buf.data(), sz);
-}
-
-}  // namespace
 
 static void put_ustr(u64 at, u64& pool, const std::u16string& s) {
     auto* us = gp<UnicodeString>(at);
@@ -589,6 +460,7 @@ static void install_inherited(const BootSpec& spec) {
 }
 
 [[noreturn]] void boot(const BootSpec& spec) {
+    auto& as = AddressSpace::get();
     auto& proc = process();
     proc.pid = static_cast<u64>(getpid()) * 8;
     if (spec.child) set_process_token(spec.token);
@@ -712,8 +584,17 @@ static void install_inherited(const BootSpec& spec) {
     *gp<u64>(p + peb::ActiveProcessAffinityMask) = (1ull << g_config.cpus) - 1;
     *gp<u32>(p + peb::SessionId) = owner().session;
 
-    // API set schema: the .apiset section of apisetschema.dll (cached per session).
-    u64 am = load_shared_apiset();
+    // API set schema: the .apiset section of apisetschema.dll.
+    auto apiset = pe_section_bytes(system32_file("apisetschema.dll"), ".apiset");
+    if (apiset.empty()) fatal("cannot read the API set schema");
+    redirect_api_sets(apiset);
+    u64 am = alloc_guest(apiset.size());
+    std::memcpy(gp<void>(am), apiset.data(), apiset.size());
+    {
+        u64 b = am, sz = apiset.size();
+        u32 old;
+        as.protect(b, sz, PAGE_READONLY, old);
+    }
     *gp<u64>(p + peb::ApiSetMap) = am;
 
     auto actctx = default_activation_context(exe->nt_path, eb);
@@ -721,13 +602,13 @@ static void install_inherited(const BootSpec& spec) {
     std::memcpy(gp<void>(ac), actctx.data(), actctx.size());
     *gp<u64>(p + peb::ActivationContextData) = ac;
 
-    // Code page tables (cached per session).
+    // Code page tables.
     char acp[32], oem[32];
     std::snprintf(acp, sizeof(acp), "C_%u.NLS", g_config.acp);
     std::snprintf(oem, sizeof(oem), "C_%u.NLS", g_config.oemcp);
-    u64 acp_data = load_shared_nls(g_config.acp, acp);
-    u64 oem_data = g_config.oemcp == g_config.acp ? acp_data : load_shared_nls(g_config.oemcp, oem);
-    u64 case_data = load_shared_nls(0, "l_intl.nls");
+    u64 acp_data = map_file_readonly(system32_file(acp));
+    u64 oem_data = g_config.oemcp == g_config.acp ? acp_data : map_file_readonly(system32_file(oem));
+    u64 case_data = map_file_readonly(system32_file("l_intl.nls"));
     if (!acp_data || !oem_data || !case_data) fatal("missing code page tables (%s, %s, l_intl.nls)", acp, oem);
     *gp<u64>(p + peb::AnsiCodePageData) = acp_data;
     *gp<u64>(p + peb::OemCodePageData) = oem_data;
