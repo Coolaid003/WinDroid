@@ -16,7 +16,8 @@ import android.util.Log
 class Motor(context: Context) {
     private val vibrator = vibrator(context)
     private val main = Handler(context.mainLooper)
-    private val off = Runnable { stop() }
+    /** Unless the motor was started anew while this waited for its turn. */
+    private val off = Runnable { synchronized(this) { if (SystemClock.uptimeMillis() >= since + SHORTEST) stop() } }
     private var runs = false
     private var since = 0L
 
