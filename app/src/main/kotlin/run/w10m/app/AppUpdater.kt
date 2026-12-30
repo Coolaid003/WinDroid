@@ -319,8 +319,9 @@ class AppUpdater private constructor(private val app: Context) {
     private fun showPrompt(activity: Activity, update: UpdateManifest) {
         dismissDialog()
         val message = buildString {
-            if (update.notes.isNotEmpty()) {
-                append(update.notes)
+            val notes = update.brief
+            if (notes.isNotEmpty()) {
+                append(notes)
                 append("\n\n")
             }
             val windows = Session.get(app).windows
@@ -331,7 +332,7 @@ class AppUpdater private constructor(private val app: Context) {
             }
             append(
                 activity.getString(
-                    R.string.update_prompt_size_installer,
+                    R.string.update_prompt_size,
                     Formatter.formatShortFileSize(activity, update.size),
                 ),
             )

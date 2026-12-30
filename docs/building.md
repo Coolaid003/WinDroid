@@ -75,4 +75,6 @@ gh secret set ANDROID_KEYSTORE_PASSWORD < password
 ```
 
 To release a version: raise `versionCode` and `versionName` in `app/build.gradle.kts`, write it into [CHANGELOG.md](../CHANGELOG.md),
-then `git tag v0.7.3 && git push origin v0.7.3`.
+then `git tag v0.7.3 && git push origin v0.7.3`. Begin each entry with a few words in bold and a colon: the app's update dialog shows
+only those, of the first five entries (`scripts/release_notes.sh v0.7.3 --plain`). If `crates/w10m-image` has changed but the published
+image is still right, say so in `IMAGE_CHECKED_AT` of `scripts/detect_image_update.sh`, or the app will look for an image that is not there.

@@ -651,7 +651,7 @@ class SettingsActivity : Activity() {
         val w = session.windows
         val installed = w.installedImageTag()?.removePrefix(Windows.LOCAL_TAG_PREFIX)
         val image = if (!w.packed && update.imageTag.isNotEmpty() && installed != null && installed != update.imageTag) getString(R.string.update_prompt_image_note, update.imageTag) else null
-        return listOfNotNull(update.notes.trim().ifEmpty { null }, image).joinToString("\n\n")
+        return listOfNotNull(update.brief.ifEmpty { null }, image).joinToString("\n\n")
     }
 
     private fun checkedAt(): String? {

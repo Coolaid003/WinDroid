@@ -64,12 +64,12 @@
     <string name="show_fps_about">Displays live frame rate in the top-left corner</string>
     <string name="settings_performance">Performance</string>
     <string name="aot_auto_compile">Auto-compile new or changed 32-bit libraries &amp; apps</string>
-    <string name="aot_auto_compile_about">Pre-compiles newly installed or updated 32-bit binaries on startup and in the background</string>
+    <string name="aot_auto_compile_about">32-bit apps start faster. The first time takes several minutes and up to 15 GB of storage</string>
     <string name="aot_precompile">Pre-compile 32-bit libraries (AOT)</string>
     <string name="aot_summary_cached">%1$d libraries cached (%2$s)</string>
     <string name="aot_summary_empty">Not compiled yet</string>
     <string name="aot_confirm_title">Pre-compile 32-bit libraries?</string>
-    <string name="aot_confirm_message">Windows will restart, clear the existing cache, and recompile all 32-bit DLL and EXE files from scratch. Normal startup automatically compiles only new or changed files.</string>
+    <string name="aot_confirm_message">Windows will restart, clear the existing cache, and recompile all 32-bit DLL and EXE files from scratch. This takes several minutes and up to 15 GB of storage.</string>
     <string name="aot_confirm_action">Compile now</string>
     <string name="verbose_log">Verbose kernel log</string>
     <string name="verbose_log_about">Writes detailed logs (reduces performance; applies from the next start)</string>
@@ -193,8 +193,8 @@
     <string name="update_last_checked">Checked %1$s</string>
     <string name="update_just_now">just now</string>
     <string name="update_prompt_title">Update available: WinDroid v%1$s</string>
-    <string name="update_prompt_size_installer">Package size: %1$s. Android\'s installer will ask you to confirm.</string>
-    <string name="update_prompt_image_note">Note: This release also pairs with Windows image %1$s (you can update or keep your current image; files and settings stay).</string>
+    <string name="update_prompt_size">Size: %1$s</string>
+    <string name="update_prompt_image_note">Windows image %1$s is available too (optional).</string>
     <string name="update_toast_busy">An update check or download is already in progress.</string>
     <string name="update_toast_up_to_date">WinDroid %1$s is already up to date.</string>
     <string name="update_toast_updated">Updated to WinDroid %1$s</string>

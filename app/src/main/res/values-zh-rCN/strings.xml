@@ -63,12 +63,12 @@
     <string name="show_fps_about">在屏幕左上角显示实时帧率</string>
     <string name="settings_performance">性能</string>
     <string name="aot_auto_compile">自动编译新增或变更的 32 位库和应用</string>
-    <string name="aot_auto_compile_about">在启动时和后台自动预编译新增或更新的 32 位程序</string>
+    <string name="aot_auto_compile_about">让 32 位应用启动更快。首次需要几分钟和最多 15 GB 存储空间</string>
     <string name="aot_precompile">预编译 32 位系统库（AOT）</string>
     <string name="aot_summary_cached">已缓存 %1$d 个库（%2$s）</string>
     <string name="aot_summary_empty">尚未编译</string>
     <string name="aot_confirm_title">重新预编译 32 位系统库？</string>
-    <string name="aot_confirm_message">将重启 Windows、清空现有缓存并从头重新编译所有 32 位 DLL/EXE 文件。正常启动时会自动仅编译新增或已变更的文件。</string>
+    <string name="aot_confirm_message">将重启 Windows、清空现有缓存并从头重新编译所有 32 位 DLL/EXE 文件。需要几分钟和最多 15 GB 存储空间。</string>
     <string name="aot_confirm_action">立即编译</string>
     <string name="verbose_log">详细内核日志</string>
     <string name="verbose_log_about">输出详细日志（会降低性能，下次启动时生效）</string>
@@ -192,8 +192,8 @@
     <string name="update_last_checked">%1$s检查过</string>
     <string name="update_just_now">刚刚</string>
     <string name="update_prompt_title">发现新版本：WinDroid v%1$s</string>
-    <string name="update_prompt_size_installer">安装包大小：%1$s。将调用系统安装程序完成更新。</string>
-    <string name="update_prompt_image_note">提示：此版本对应新版 Windows 镜像 %1$s（更新后可选择下载新镜像或继续使用现有镜像，文件和设置均会保留）。</string>
+    <string name="update_prompt_size">大小：%1$s</string>
+    <string name="update_prompt_image_note">另有 Windows 镜像 %1$s 可更新（可选）。</string>
     <string name="update_toast_busy">正在检查或下载更新，请稍候。</string>
     <string name="update_toast_up_to_date">当前 WinDroid %1$s 已是最新版本。</string>
     <string name="update_toast_updated">已更新到 WinDroid %1$s</string>

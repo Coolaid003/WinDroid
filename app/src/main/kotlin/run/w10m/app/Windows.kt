@@ -80,8 +80,10 @@ class Windows(private val context: Context) {
         set(on) = choices.edit().putBoolean("verbose_log", on).apply()
 
     /** Whether to automatically compile new or modified 32-bit libraries and apps on startup and in background. */
+    // Off unless chosen: 1696 of an image's 1799 modules took 13 GB and six and a half minutes in a virtual machine, all before
+    // Windows starts, and nothing looks at the free space. Without it a program's code is still kept as it is translated.
     var autoCompileAot: Boolean
-        get() = choices.getBoolean("auto_compile_aot", true)
+        get() = choices.getBoolean("auto_compile_aot", false)
         set(on) = choices.edit().putBoolean("auto_compile_aot", on).apply()
 
     /** Resolved refresh rate for Windows and Android's Surface, clamped to a safe range. */
