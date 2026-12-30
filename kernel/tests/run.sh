@@ -299,6 +299,8 @@ one() {
         nlm) local in="$DIR/$WINROOT/t/nlm.in"
              on_device ": > $in"
              VARS="POCKETNT_SCREEN_SIZE=1440x2560 POCKETNT_INPUT=$in" run 90 --system --boot 'C:\t\nlm.exe' ;;
+        # Without Wi-Fi, here and in devices: on a drive with its services the two network adapters would be among what is counted.
+        devquery) VARS="POCKETNT_WIFI=0" run 30 'C:\t\devquery.exe' ;;
         wifi) local in="$DIR/$WINROOT/t/wifi.in"
               on_device ": > $in"
               VARS="POCKETNT_WIFI=1 POCKETNT_SCREEN_SIZE=1440x2560 POCKETNT_INPUT=$in" run 30 --system 'C:\t\wifi.exe' ;;
@@ -326,7 +328,7 @@ one() {
         outside) outside ;;
         sweep) sweep ;;
         devrace) run 60 --system 'C:\t\devrace.exe' ;;
-        devices) run 60 --system 'C:\t\devices.exe'; echo '--- as the user'; run 20 'C:\t\devices.exe' ;;
+        devices) export VARS="POCKETNT_WIFI=0"; run 60 --system 'C:\t\devices.exe'; echo '--- as the user'; run 20 'C:\t\devices.exe'; unset VARS ;;
         # Cameras without a camera: pictures; the user says no, each time; and nobody has said anything until the file does.
         camera) run 20 --system 'C:\t\camera.exe' used
                 VARS="POCKETNT_CAMERA=pattern" run 60 'C:\t\camera.exe'
