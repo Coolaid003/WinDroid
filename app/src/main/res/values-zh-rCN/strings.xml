@@ -116,7 +116,6 @@
     <string name="closing_hint">正在保存数据，最多需要 40&#160;秒。</string>
     <string name="closing_then">正在保存数据，最多 40&#160;秒，然后开始更新镜像。</string>
     <string name="sound_later">Windows 的应用已装好。下次启动 Windows 后才有声音。</string>
-    <string name="sound_android_is_silent">Android 的媒体音量为 0，听不到 Windows 的声音</string>
     <string name="sound_another_app_plays">其他应用或通话正在使用声音</string>
     <string name="sound_no_stream">Android 没有提供声音输出</string>
 

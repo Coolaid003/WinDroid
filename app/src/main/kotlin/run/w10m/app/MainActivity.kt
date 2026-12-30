@@ -87,7 +87,6 @@ class MainActivity : Activity() {
         volumeControlStream = android.media.AudioManager.STREAM_MUSIC
         session.onSoundHint = { h ->
             val text = when (h) {
-                Sound.Hint.ANDROID_IS_SILENT -> R.string.sound_android_is_silent
                 Sound.Hint.ANOTHER_APP_PLAYS -> R.string.sound_another_app_plays
                 Sound.Hint.NO_STREAM -> R.string.sound_no_stream
             }
