@@ -73,6 +73,8 @@ class MainActivity : Activity() {
         screen.onSeen = { yes ->
             if (yes) applyDisplayRefreshRate()
             session.seen(yes)
+            sensorSurface = yes
+            updateSensors()
         }
         screen.onTouch = { ms, fingers -> session.link?.touch(ms, fingers) }
         session.onNewFrame = { f, part ->
@@ -80,7 +82,10 @@ class MainActivity : Activity() {
             if (session.windows.showFps) countHudFrame()
         }
         session.frame?.let { screen.show(it) }
-        session.onState = ::show
+        session.onState = {
+            show(it)
+            updateSensors()
+        }
         session.onNewColors = { show(session.state) }
         volumeControlStream = android.media.AudioManager.STREAM_MUSIC
         session.onSoundHint = { h ->
@@ -91,6 +96,7 @@ class MainActivity : Activity() {
             }
             runOnUiThread { Toast.makeText(this, text, Toast.LENGTH_LONG).show() }
         }
+        root.viewTreeObserver.addOnWindowFocusChangeListener { updateSensors() }
         session.camera.onAsk = ::askForCamera
         session.wifi.onAsk = ::askForNames
         applyDisplayRefreshRate()
@@ -160,6 +166,7 @@ class MainActivity : Activity() {
         super.onPause()
         resumed = false
         updater.onActivityPaused(this)
+        updateSensors()
     }
 
     override fun onResume() {
@@ -171,6 +178,14 @@ class MainActivity : Activity() {
         askForCamera()
         askForNames()
         updater.onActivityResumed(this)
+        updateSensors()
+    }
+
+    private var sensorSurface = false
+
+    private fun updateSensors() {
+        session.sensors.foreground(resumed && hasWindowFocus() && sensorSurface &&
+            session.state == Session.State.Running)
     }
 
     private fun updateFpsHud() {
@@ -319,6 +334,7 @@ class MainActivity : Activity() {
         updater.onActivityDestroyed(this)
         session.onState = {}
         session.onNewColors = {}
+        session.sensors.foreground(false)
         session.onSoundHint = {}
         session.camera.onAsk = {}
         session.wifi.onAsk = {}
