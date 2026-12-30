@@ -166,6 +166,7 @@ std::vector<std::shared_ptr<Object>> local_ports();
 void release(Cell* c);
 // After a change of state: wakes the other processes that hold the cell. Guard held.
 void changed(Cell* c);
+void alpc_changed(Cell* c);
 void wake_holders(u64 slots);
 // Waits for messages of ports. Who sends one wakes the reader in the other process itself: no thread
 // there has to pass it on. Look for the message after mail_seen() and before wait_mail().

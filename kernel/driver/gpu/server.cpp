@@ -459,8 +459,18 @@ void give_memory(const Piece& p) {
     if (it != m.free.begin())
         if (auto before = it - 1; before->first + before->second == it->first) before->second += it->second, m.free.erase(it);
     if (m.free.size() == 1 && m.free[0].second == m.size) {
-        vkFreeMemory(g_dev, m.memory, nullptr);
-        m = {};
+        // Keep one empty block per memory type warm so transient UI surfaces (e.g. Action Center)
+        // don't thrash vkAllocateMemory/vkFreeMemory on every open/close.
+        bool another_empty = false;
+        for (auto& o : g_blocks)
+            if (&o != &m && o.memory && o.type == m.type && o.free.size() == 1 && o.free[0].second == o.size) {
+                another_empty = true;
+                break;
+            }
+        if (another_empty) {
+            vkFreeMemory(g_dev, m.memory, nullptr);
+            m = {};
+        }
     }
 }
 

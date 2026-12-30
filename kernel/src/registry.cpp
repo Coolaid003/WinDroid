@@ -2092,6 +2092,7 @@ void registry_init(const std::string& root) {
     sh.lock.unlock();
     if (first) camera_registry();  // what is as it has to be stays as it is
     if (first) count_triggers(u"SensorService");
+    if (first) count_triggers(u"EFS");
     if (first) colors_tell();
     g_set_up = cfg + "POCKETNT.SETUP";
     if (first && g_seen && access(g_set_up.c_str(), F_OK) != 0)
