@@ -19,6 +19,7 @@ struct Phone {
     win32k::ShmEvent changed;       // one of those below
     std::atomic<u32> network{0}, zone{0};  // how often there was news
     std::atomic<u32> neighbours{0};  // how often a process saw the gateway's hardware address for the first time (nt/nsi.cpp)
+    std::atomic<u32> v6_silent{0};   // `network` + 1 if IPv6 gives no answer in that one (nt/addrsort.cpp)
     std::atomic<u32> zone_told{0};  // the news of the zone that a process has told Windows' programs
     char network_line[128] = {}, place[64] = {};
 };
