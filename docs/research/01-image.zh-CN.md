@@ -40,11 +40,12 @@ crates/w10m-image/target/release/w10m-image build --profile crates/w10m-image/pr
 微软随应用带来的许可证文件原样保留，与 `Programs\CommonFiles\Xaps` 里的原件相同。core 和 full 都通过【实测】。
 两个旧格式的 hive（`settings.dat`、`BCD-Template`）工具读不了，`verify` 会列出它们。
 
-**我们自己的文件**：不来自微软的文件写在 profile 的 `[[ours]]` 里，0.7.5 有 22 个，另外 48 个是我们的应用的（`own-apps.toml`）。0.7 有 21 个：没有 32 位的 `pntcamera.dll`。0.6 只有 18 个：没有 `pntcamera.dll`、`pntspeaker.dll` 和 `setup.exe`。
+**我们自己的文件**：不来自微软的文件写在 profile 的 `[[ours]]` 里，现在有 23 个，另外 48 个是我们的应用的（`own-apps.toml`）。0.7.5 有 22 个：没有 32 位的 `pntd3d.dll`。0.7 有 21 个：没有 32 位的 `pntcamera.dll`。0.6 只有 18 个：没有 `pntcamera.dll`、`pntspeaker.dll` 和 `setup.exe`。
 
 | 文件 | 用途 | 构建前先运行 |
 |---|---|---|
 | `Windows\System32\pntd3d.dll` | 手机显卡的 Direct3D 11 驱动，见 07 | `bash kernel/driver/umd/build.sh work/build/driver/pntd3d.dll`；构建时就要用这个文件名，因为它写在文件里 |
+| `Windows\SysArm32\pntd3d.dll` | 同上，给 32 位程序，见 07 第 13.19 节 | `bash kernel/driver/umd/build.sh work/build/driver/arm/pntd3d.dll arm` |
 | `Windows\System32\pntcamera.dll` | 手机的相机，作为 Media Foundation 的媒体源，见 09 | `bash kernel/driver/camera/build.sh work/build/driver/camera/pntcamera.dll`；输出的文件名写在文件里，换了名字散列就不同 |
 | `Windows\SysArm32\pntcamera.dll` | 同上，给 32 位程序，包括系统自带的相机，见 09 第 11 节 | `bash kernel/driver/camera/build.sh work/build/driver/camera/arm/pntcamera.dll arm` |
 | `Windows\System32\pntspeaker.dll` | 声音输出，见下面“声音只需要一个文件” | `bash kernel/driver/speaker/build.sh work/build/kernel-snd/pntspeaker.dll` |
