@@ -2160,3 +2160,35 @@ A known WAV sent through the whole software stack and compared with the original
   devices there are. Skipped when the drive has no pntspeaker.dll. The test ends its session by force and leaves unfinished
   install requests behind, so when it meets the pacmanserver of section 5 (`WPTCBCritical`, C0000409) it starts again, at most
   twice, and the logs are kept as `sound.first.log` and `sound.second.log`; any other reason counts as a failure.
+
+## 27. Vibration (nt/haptics.cpp)
+
+Program → `\\?\ROOT#PNTVIB#0000#{825e8fd3-6467-4a5b-abfb-bb010734ff4d}` → a word in the session's memory → a line for the app →
+Android's motor. The class and the request are Microsoft's, undocumented, and the same for everybody who vibrates [disassembly]:
+ShellChrome (the navigation bar), eventsnd (ringing, notifications), Windows.Phone.Devices and Windows.Devices.Haptics (apps),
+AudioSes, MobileUI, PlatformInterop, UIXAvatar.
+
+- **The request**: code 0x228000, 48 bytes, twelve numbers of 32 bits, so no other form for 32-bit programs: 48, 1, 1, 0, 2, the
+  strength in percent, five zeros, and 1 for "on" or 0 for "off". **It has no time.** Each of the eight programs counts the time
+  itself and sends a 0 at the end [disassembly]: `VibrationDevice.Vibrate(1000 ms)` sends the two 1.000 s apart, from 64-bit and from
+  32-bit programs [measured]. So the last number must not be taken for milliseconds, and an "off" must not be left out: the motor
+  would run for a time of our own, whatever the program wanted.
+- **One motor, many programs**: who has started it last can stop it. The shell's "off" 35 ms after a touch of the navigation bar
+  does not end what an app has begun in between. It also stops when the handle with which it was started is closed, and when the process
+  dies. Other requests, and other numbers in these places, are refused and named in the log.
+- **To the app**: `V <strength>`, and `V 0` at the end. The state is one word that is changed without a lock, and the host tells what is
+  new when it looks. So a program never waits for the app; a start and its end always arrive both, however close they are; and of
+  20000 requests in a row, which take 0.1 s, the app hears a few hundred [measured]. A message for each (`tell_display`) took 29 s for them, for
+  there is one place for messages, and everybody waits until it is free [measured].
+- **The app** (`Motor.kt`) lets the motor run for 30 ms at least, for a shorter pulse is hardly felt, and for 10 s at most; Windows' API
+  has a limit of 5 s [disassembly]. It counts as media for Android, like the sound. If Windows ends while the motor runs, it stops
+  [measured]. A phone without a motor is passed on (`POCKETNT_MOTOR=0`): there is no device then.
+- **The navigation bar**: ShellChrome reads `HKLM\SYSTEM\TOUCH\BUTTONS` when it starts: `Vibrate`, `Intensity` (percent), `Duration` (ms).
+  On a real phone they come from its maker; the image has the empty key, and nothing vibrates without `Vibrate`. The kernel writes 1, 80
+  and 35 where a value is missing. What is there stays, for Settings → Personalization writes `Vibrate` [disassembly].
+  The app received the end 35 to 38 ms after the start in ten touches [measured, app].
+- **What needs nothing**: `HapticFeedbackSupported` counts as "yes" if it is missing. `RingerVibrateState` is 3 in the image: 0 is
+  neither ringing nor vibrating, 1 only vibrating, 2 only ringing, 3 both [disassembly]. It belongs to the user.
+- Test `haptics`: the answers of the device to a 64-bit and a 32-bit program, the values for the shell, and what a display is told
+  of vibrations of several lengths, of two programs at once, of a handle that is closed and a process that is killed.
+  The virtual machines have no motor: what it feels like can only be tried on a phone.

@@ -269,7 +269,7 @@ NTSTATUS resolve_nt_path(const std::u16string& nt_in, ResolvedPath& out) {
             out.device = u"PntRil";
             return st::SUCCESS;
         }
-        if (ieq(rest, u"ROOT#PNTVIB#0000#{825e8fd3-6467-4a5b-abfb-bb010734ff4d}") || ieq(rest, u"PntVib")) {  // nt/sound.cpp (haptics)
+        if (ieq(rest, u"ROOT#PNTVIB#0000#{825e8fd3-6467-4a5b-abfb-bb010734ff4d}")) {  // nt/haptics.cpp
             out.device = u"PntVib";
             return st::SUCCESS;
         }

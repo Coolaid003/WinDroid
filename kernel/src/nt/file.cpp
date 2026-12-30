@@ -32,6 +32,7 @@
 #include "condrv.hpp"
 #include "android.hpp"
 #include "disk.hpp"
+#include "haptics.hpp"
 #include "ndis.hpp"
 #include "mount.hpp"
 #include "ril.hpp"
@@ -257,7 +258,6 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
         }
         else if (d == u"MOUNTPOINTMANAGER") f = make_fd_file(-1, false, Device::Mount);
         else if (d == u"PNTSPEAKER") f = make_fd_file(-1, false, Device::Sound);  // nt/sound.cpp
-        else if (d == u"PNTVIB") f = make_fd_file(-1, false, Device::Haptics);    // nt/sound.cpp
         else if (d == u"PNTCAMERA") f = make_fd_file(-1, false, Device::Camera);  // nt/camera.cpp
         else if (d == u"PNTANDROID") f = make_fd_file(-1, false, Device::Android);
         else if (d == u"MMCSS\\MMTHREAD" || d == u"MMCSS\\TASKINDEX")
@@ -272,6 +272,7 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
         else if (windows_mobile() && (f = ndis_open(d))) {}  // nt/ndis.cpp
         else if (windows_mobile() && (f = wifi_open(d))) {}  // nt/wifi.cpp
         else if (windows_mobile() && (f = ril_open(d))) {}   // nt/ril.cpp
+        else if (windows_mobile() && (f = haptics_open(d))) {}  // nt/haptics.cpp
         if (!f) {
             PN_INFO("[file] device %s is not available", narrow(rp.device).c_str());
             return st::OBJECT_NAME_NOT_FOUND;
@@ -1242,9 +1243,8 @@ NTSYS(NtDeviceIoControlFile) {
         return s;
     }
     if (f->dev == Device::Haptics) {
-        u64 info = 0;
-        s = haptics_ioctl(c.arg32(5), c.arg(6), c.arg32(7), info);
-        complete_io(c, c.arg(1), c.arg(4), s, info);
+        s = haptics_ioctl(*f, c.arg32(5), c.arg(6), c.arg32(7));
+        if (nt_success(s)) complete_io(c, c.arg(1), c.arg(4), s, 0);
         return s;
     }
     if (f->dev == Device::Camera) {
