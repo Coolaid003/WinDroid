@@ -165,7 +165,6 @@ class Sound(private val context: Context, private val hint: (Hint) -> Boolean) {
         Speaker.loudness(speaker, if (unplugged) 0 else allowed)
         val now = when {
             !plays || unplugged -> null
-            audio.getStreamVolume(AudioManager.STREAM_MUSIC) == 0 -> Hint.ANDROID_IS_SILENT
             allowed == 0 -> Hint.ANOTHER_APP_PLAYS
             Speaker.state(speaker) < 0 -> Hint.NO_STREAM
             else -> null
