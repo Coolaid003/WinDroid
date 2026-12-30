@@ -36,6 +36,9 @@ class Link(private val name: String, private var width: Int, private var height:
         /** What Windows wants of the phone's Wi-Fi; see [Wifi.take]. */
         fun onWifi(line: String)
 
+        /** Windows wants the phone to vibrate (durationMs <= 0 or intensity <= 0 cancels). */
+        fun onVibrate(durationMs: Int, intensity: Int)
+
         /** Windows' colours: see [Colors]. */
         fun onColors(light: Boolean, accent: Int)
 
@@ -190,8 +193,17 @@ class Link(private val name: String, private var width: Int, private var height:
             }
             line.startsWith("x ") -> listener.onEnded(line != "x 0")
             line.startsWith("W ") -> listener.onWifi(line)
+            line.startsWith("V ") -> takeVibrate(line.substring(2))
+            line.startsWith("s V ") -> takeVibrate(line.substring(4))
             line.startsWith("t ") -> line.split(" ").let { listener.onColors(it[1] == "1", it[2].toInt() or (0xFF shl 24)) }
             // The rest is for desktop programs: the caret, the clipboard, a list of windows, sound recording.
         }
+    }
+
+    private fun takeVibrate(args: String) {
+        val parts = args.trim().split(" ")
+        val ms = parts.getOrNull(0)?.toIntOrNull() ?: return
+        val intensity = parts.getOrNull(1)?.toIntOrNull() ?: 100
+        listener.onVibrate(ms, intensity)
     }
 }

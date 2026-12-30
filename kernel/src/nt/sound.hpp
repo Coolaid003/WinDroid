@@ -18,5 +18,6 @@ bool sound_plays();
 bool volume_is_full();  // Windows' own, for what programs play: only Android can make it louder
 void value_was_set(const RegNode& key, const std::u16string& name, u32 type, const void* data, size_t size);  // for that
 NTSTATUS sound_ioctl(u32 code, u64 out, u32 out_len, u64& info);  // \Device\PntSpeaker, for the plugin
+NTSTATUS haptics_ioctl(u32 code, u64 in, u32 in_len, u64& info);  // \Device\PntVib, for Windows.Devices.Haptics & ShellChrome
 
 }  // namespace pn

@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -19,6 +20,7 @@
 #include "../log.hpp"
 #include "../registry.hpp"
 #include "../vm.hpp"
+#include "../win32k/host.hpp"
 #include "../win32k/session.hpp"
 #include "../win32k/window.hpp"
 #include "devices.hpp"
@@ -145,6 +147,113 @@ NTSTATUS sound_ioctl(u32 code, u64 out, u32 out_len, u64& info) {
     return st::SUCCESS;
 }
 
+// Virtual haptics/vibration device for Windows.Devices.Haptics.dll (SimpleHapticsController & VibrationDevice)
+// and ShellChrome.dll (softwarebuttonrouter.cpp, navigation bar touch haptics).
+// Verified against W10M 10.0.15254 Windows.Devices.Haptics.dll+0x15560..0x15640 and ShellChrome.dll+0x16e1d0..0x16e1fc:
+//   Device interface GUID: {825E8FD3-6467-4A5B-ABFB-BB010734FF4D}
+//   IOCTL 0x00228000, 48-byte (0x30) input buffer:
+//     +0x00 u32 size (48), +0x04 u32 version (1), +0x08 u32 count (1), +0x0c u32 reserved (0),
+//     +0x10 u32 mode (2), +0x14 u32 intensity (0..100), +0x2c u32 duration_or_state:
+//       - 0: stop/cancel vibration
+//       - 1: start continuous vibration (ShellChrome.dll sends 1, sleeps Duration ms, then sends 0)
+//       - >1: one-shot duration in milliseconds (Windows.Devices.Haptics.dll sends 2..5000 ms)
+NTSTATUS haptics_ioctl(u32 code, u64 in, u32 in_len, u64& info) {
+    info = 0;
+    constexpr u32 kIoctlVibrate = 0x00228000;
+    if (code != kIoctlVibrate) {
+        PN_INFO("[haptics] unknown ioctl 0x%x (in_len=%u)", code, in_len);
+        return st::INVALID_DEVICE_REQUEST;
+    }
+    if (!in || in_len < 0x30 || !AddressSpace::get().readable(in, 0x30)) return st::INVALID_PARAMETER;
+    u32 fields[12];
+    std::memcpy(fields, gp<void>(in), sizeof fields);
+    const u32 mode = fields[4];
+    const u32 intensity = std::min<u32>(fields[5], 100);
+    const u32 raw_dur = fields[11];
+    static std::atomic<u64> last_touch_ms{0};
+    auto now_ms = []() -> u64 {
+        timespec ts{};
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        return static_cast<u64>(ts.tv_sec) * 1000ull + static_cast<u64>(ts.tv_nsec) / 1000000ull;
+    };
+    const u64 now = now_ms();
+    if (raw_dur == 0) {
+        // ShellChrome.dll sends raw=1, sleeps Duration (25 ms), then sends raw=0.
+        // Turn raw=1 into a self-terminating 35 ms one-shot pulse on Android and skip its immediate follow-up
+        // stop so IPC latency cannot cancel the motor before spin-up.
+        const u64 prev = last_touch_ms.load(std::memory_order_relaxed);
+        if (prev && now >= prev && now - prev < 150) return st::SUCCESS;
+        PN_INFO("[haptics] cancel intensity=%u mode=%u", intensity, mode);
+        win32k::tell_display("V 0 0");
+        return st::SUCCESS;
+    }
+    u32 duration_ms = 0;
+    if (raw_dur == 1) {
+        last_touch_ms.store(now, std::memory_order_relaxed);
+        duration_ms = 35;
+    } else {
+        last_touch_ms.store(0, std::memory_order_relaxed);
+        duration_ms = std::min<u32>(raw_dur, 5000);
+    }
+    PN_INFO("[haptics] vibrate raw=%u duration=%u ms intensity=%u mode=%u", raw_dur, duration_ms, intensity, mode);
+    win32k::tell_display("V " + std::to_string(duration_ms) + " " + std::to_string(intensity));
+    return st::SUCCESS;
+}
+
+namespace {
+
+std::shared_ptr<RegNode> ensure_key(const std::u16string& path) {
+    std::shared_ptr<RegNode> n;
+    bool made = false;
+    for (size_t end = path.find(u'\\', std::size(u"\\REGISTRY\\MACHINE\\") - 1);; end = path.find(u'\\', end + 1)) {
+        if (!nt_success(reg_create(path.substr(0, end), 0, u"", n, made))) return {};
+        if (end == path.npos) return n;
+    }
+}
+
+void set_reg_dword(const std::shared_ptr<RegNode>& n, const std::u16string& name, u32 v) {
+    if (n) reg_set_value(*n, name, reg::REG_DWORD, reinterpret_cast<const u8*>(&v), sizeof v);
+}
+
+void haptics_registry() {
+    // Enable navigation-bar touch haptics: ShellChrome.dll (softwarebuttonrouter.cpp+0x16dd30..0x16df6c) reads
+    // Vibrate, Intensity (0..100, defaults to 0 if missing), and Duration (0..1000 ms, defaults to 1000 if missing).
+    if (auto touch_btns = ensure_key(u"\\REGISTRY\\MACHINE\\SYSTEM\\TOUCH\\BUTTONS")) {
+        u32 cur_intensity = 0, cur_duration = 0;
+        bool has_sup = false, has_vib = false, has_int = false, has_dur = false;
+        {
+            RegistryLock lk;
+            reg_load(*touch_btns);
+            has_sup = reg_value(*touch_btns, u"HapticFeedbackSupported") != nullptr;
+            has_vib = reg_value(*touch_btns, u"Vibrate") != nullptr;
+            if (const RegValue* v = reg_value(*touch_btns, u"Intensity"); v && v->data.size() >= 4) {
+                has_int = true;
+                std::memcpy(&cur_intensity, v->data.data(), 4);
+            }
+            if (const RegValue* v = reg_value(*touch_btns, u"Duration"); v && v->data.size() >= 4) {
+                has_dur = true;
+                std::memcpy(&cur_duration, v->data.data(), 4);
+            }
+        }
+        if (!has_sup) set_reg_dword(touch_btns, u"HapticFeedbackSupported", 1);
+        if (!has_vib) set_reg_dword(touch_btns, u"Vibrate", 1);
+        if (!has_int || cur_intensity == 0) set_reg_dword(touch_btns, u"Intensity", 80);
+        if (!has_dur || cur_duration == 0 || cur_duration > 200) set_reg_dword(touch_btns, u"Duration", 25);
+    }
+    // Ensure RingerVibrateState is enabled if unset (checked by Windows.Devices.Haptics.dll).
+    if (auto ev_sounds = ensure_key(u"\\REGISTRY\\MACHINE\\SOFTWARE\\Microsoft\\EventSounds\\Sounds")) {
+        bool has_ringer_vib = false;
+        {
+            RegistryLock lk;
+            reg_load(*ev_sounds);
+            has_ringer_vib = reg_value(*ev_sounds, u"RingerVibrateState") != nullptr;
+        }
+        if (!has_ringer_vib) set_reg_dword(ev_sounds, u"RingerVibrateState", 1);
+    }
+}
+
+}  // namespace
+
 bool speaker_is_on_the_drive() { return access(path_on_c(u"\\Windows\\System32\\" + std::u16string(speaker::kFile)).c_str(), F_OK) == 0; }
 
 // What a computer has that brings its own endpoint: a device with an interface of the class
@@ -267,6 +376,17 @@ void sound_init() {
                   {kFormFactor, kTypeUint32, r_ff}, {kEndpointId, kTypeString, r_ep}},
                  false);
     }
+    // Virtual phone vibration motor for Windows.Devices.Haptics.dll (SimpleHapticsController & VibrationDevice)
+    // and ShellChrome.dll (navigation-bar touch haptics).
+    haptics_registry();
+    constexpr Guid kHapticsInterface = guid("825e8fd3-6467-4a5b-abfb-bb010734ff4d");
+    const std::vector<u8> vib_name = str_bytes(u"Vibration");
+    announce(u"ROOT\\PNTVIB\\0000",
+             {{kFriendlyName, kTypeString, vib_name}, {kInLocalMachine, kTypeBoolean, dev_true}},
+             kHapticsInterface, u"",
+             {{kFriendlyName, kTypeString, vib_name}, {kIfFriendlyName, kTypeString, vib_name},
+              {kInLocalMachine, kTypeBoolean, dev_true}},
+             false);
     {
         RegistryLock lk;
         std::shared_ptr<RegNode> key;  // not there before the volume was changed for the first time

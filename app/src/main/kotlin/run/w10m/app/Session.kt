@@ -452,6 +452,39 @@ class Session private constructor(private val context: Context) : Link.Listener 
 
     override fun onWifi(line: String) = wifi.take(line)
 
+    override fun onVibrate(durationMs: Int, intensity: Int) {
+        runCatching {
+            val vibrator = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                context.getSystemService(android.os.VibratorManager::class.java)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                context.getSystemService(android.os.Vibrator::class.java)
+            } ?: return
+            if (!vibrator.hasVibrator()) return
+            if (durationMs <= 0 || intensity <= 0) {
+                vibrator.cancel()
+                return
+            }
+            val ms = durationMs.toLong().coerceIn(1L, 5000L)
+            val amp = if (vibrator.hasAmplitudeControl()) {
+                ((intensity.coerceIn(1, 100) * 255) / 100).coerceIn(1, 255)
+            } else {
+                android.os.VibrationEffect.DEFAULT_AMPLITUDE
+            }
+            val effect = android.os.VibrationEffect.createOneShot(ms, amp)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                // USAGE_MEDIA respects the master vibrate_on toggle without being muted when Android's
+                // system touch-feedback toggle (haptic_feedback_enabled) is turned off.
+                val attrs = android.os.VibrationAttributes.Builder()
+                    .setUsage(android.os.VibrationAttributes.USAGE_MEDIA)
+                    .build()
+                vibrator.vibrate(effect, attrs)
+            } else {
+                vibrator.vibrate(effect)
+            }
+        }.onFailure { Log.w(TAG, "onVibrate failed", it) }
+    }
+
     override fun onColors(light: Boolean, accent: Int) {
         main.post {
             val now = Colors(light, accent)
