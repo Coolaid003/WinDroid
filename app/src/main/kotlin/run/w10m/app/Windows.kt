@@ -54,6 +54,14 @@ class Windows(private val context: Context) {
 
     private val choices = context.getSharedPreferences("choices", Context.MODE_PRIVATE)
 
+    var protectEdges: Boolean
+        get() = choices.getBoolean("protectEdges", true)
+        set(on) = choices.edit().putBoolean("protectEdges", on).apply()
+
+    var edgeGestures: Boolean
+        get() = choices.getBoolean("edgeGestures", false)
+        set(on) = choices.edit().putBoolean("edgeGestures", on).apply()
+
     /** Whether Start is drawn by the phone's GPU and not by the processor. Counts from the next start of Windows. */
     var gpu: Boolean
         get() = choices.getBoolean("gpu", false)

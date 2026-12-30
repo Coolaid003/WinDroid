@@ -61,6 +61,11 @@
     <string name="refresh_rate_hz">%1$d Hz</string>
     <string name="show_fps">显示实时 FPS 浮窗</string>
     <string name="show_fps_about">在屏幕左上角显示实时帧率</string>
+    <string name="settings_screen">屏幕</string>
+    <string name="protect_edges">避开挖孔和圆角</string>
+    <string name="protect_edges_about">在可用区域内等比例显示 Windows。关闭后可用整个屏幕，仍保持原有比例。</string>
+    <string name="edge_gestures">Windows 边缘手势</string>
+    <string name="edge_gestures_about">从左边缘中部向内滑动以返回，从右边缘中部向内滑动以打开「开始」。从顶部或底部的黑边向内滑动，也可以拉出操作中心或导航栏。</string>
     <string name="settings_performance">性能</string>
     <string name="aot_auto_compile">自动编译新增或变更的 32 位库和应用</string>
     <string name="aot_auto_compile_about">让 32 位应用启动更快。首次需要几分钟和最多 15 GB 存储空间</string>

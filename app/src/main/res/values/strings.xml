@@ -62,6 +62,11 @@
     <string name="refresh_rate_hz">%1$d Hz</string>
     <string name="show_fps">Show live FPS overlay</string>
     <string name="show_fps_about">Displays live frame rate in the top-left corner</string>
+    <string name="settings_screen">Screen</string>
+    <string name="protect_edges">Avoid cutouts and rounded corners</string>
+    <string name="protect_edges_about">Fit Windows inside the usable area. Turn off to use the whole display. Both keep the original proportions.</string>
+    <string name="edge_gestures">Windows edge gestures</string>
+    <string name="edge_gestures_about">Swipe in from the middle of the left edge for Back or the right edge for Start. Swipe in from the top or bottom, even from a black bar, to reach Windows controls.</string>
     <string name="settings_performance">Performance</string>
     <string name="aot_auto_compile">Auto-compile new or changed 32-bit libraries &amp; apps</string>
     <string name="aot_auto_compile_about">32-bit apps start faster. The first time takes several minutes and up to 15 GB of storage</string>
