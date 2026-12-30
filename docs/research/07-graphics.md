@@ -939,3 +939,43 @@ build beside them.
 
 **Not tested:** any phone. That is the memory which the GPU exports (`VK_KHR_external_memory_fd`, here only the search for memory types and
 the dedicated allocation are new), a GPU whose queues for drawing are not the first family, and one with VK_KHR_maintenance5.
+
+### 13.20 What apps ask of the driver that Start does not (0.7.10, 2026-12-29)
+
+"Draw apps and DWM with the GPU" (0.7.9) gave the driver to every program. A user's phone (Galaxy S26) then showed no camera (09-camera.md
+section 13) and black pages in Word. All of the following was found with a Pixel 10 (PowerVR, memory shared with the GPU) and with the
+virtual machine (Apple M4, memory copied); none of it happens with WARP.
+
+**All of Windows was black for one to two seconds, the navigation keys too.** [measured on the Pixel: whole black pictures at every
+press of Camera's shutter; none any more in 26 pictures of Camera and 60 of Word] dwm has a swap chain of its own with two buffers.
+It does not draw each time: it also presents the *last* buffer once more, or copies from it what has not changed. The driver never
+exchanged the images of the two, so the one that dwm took for the last frame had never been drawn to. Now `rotate()` exchanges the surfaces, and
+`Surface::newer` says that the frame is in the memory of the kernel and not in the image; it is fetched only when it is read. dwm names the
+buffer that it has just presented *last* in the list; `Device::shown` keeps which image that was.
+
+**Pictures that flicker between old and new, or stay black** in apps' own swap chains: the same with the buffers that dwm reads. There the
+order after a present is that of the kernel's memory. The test is `chain` (`tests/gfx/test.sh`).
+
+**Text and icons missing where the GPU's memory is a copy** (virtual machine; phones that lack an extension): a staging texture or a buffer that
+a shader reads was not brought to the GPU before it was used. Word's text was missing for that. `touch()` in `bind_stage` does it now for typed,
+structured and raw buffers, and for indirect draws and stream output.
+
+**Text cut off in the middle of the picture** [measured on the Pixel: Excel had no letters over its columns, and row numbers only down to half
+of the "14"]. Direct2D keeps the shapes of letters in one typed buffer. Direct3D 11 allows 2^27 elements in one; Vulkan's
+`maxTexelBufferElements` is 65536 on the Pixel's GPU and 67108864 in the virtual machine, which therefore never showed it. Everything beyond read as nought. Now, when a
+view has more elements than that, the shader is translated once more with the buffer as plain words (`Key::large`, `from_words` in `dxbc.cpp`), which
+have no such limit; the program notices nothing. `POCKETNT_GPU_TEXELS=65536` gives any GPU this limit for a test, and `gpu` runs one of its rounds so.
+
+- Not covered: the first 16 slots of a stage only; not formats with parts of unequal size (R10G10B10A2, R11G11B10); and not typed buffers
+  that a shader *writes*. All of these end at the limit as before. No app is known that needs them.
+
+**Direct3D 11.1.** The driver had the interface of 11.0. The runtime refuses a device with `D3D11_CREATE_DEVICE_VIDEO_SUPPORT` with
+0x887A0004 then, whatever else the driver can do. It has 11.1 now: parts of constant buffers, `ClearView`, copies within one texture,
+forced sample counts, `msad4`, and NV12 (a camera's pictures) as two images. It has no functions for video decoding.
+
+**After an app update Windows stayed black** although it ran: the page of the old installation reported that nobody looks at the screen
+*after* the new page had appeared. Only the page that is there now may say so (`Session.page`).
+[measured: three installations over the running app]
+
+**Still so:** deleting some 40 photos at once in File Explorer made Windows stand still for about a minute on the Pixel, with three
+processes busy and the clock going on. Not compared with WARP or an older version.
