@@ -430,7 +430,8 @@ class SettingsActivity : Activity() {
         val maxHz = rates.maxOrNull() ?: 60
         session.displayMaxRefreshRate = maxHz
         val chosen = session.windows.refreshRate
-        refreshValue.text = if (chosen <= 0) getString(R.string.refresh_rate_auto_value, maxHz) else getString(R.string.refresh_rate_hz, chosen)
+        val rate = if (chosen <= 0) getString(R.string.refresh_rate_auto_value, maxHz) else getString(R.string.refresh_rate_hz, chosen)
+        refreshValue.text = "$rate\n${getString(R.string.gpu_about)}" // the kernel is told when it starts (Windows.startKernel)
     }
 
     private fun showRefreshRatePicker() {

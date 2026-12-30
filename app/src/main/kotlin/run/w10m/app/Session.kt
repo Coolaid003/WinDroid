@@ -43,6 +43,8 @@ class Session private constructor(private val context: Context) : Link.Listener 
     fun targetRefreshRate(): Int = windows.effectiveRefreshRate(displayMaxRefreshRate)
     var state: State = State.Off
         private set
+    /** The page that has set what is called here. */
+    var page: Any? = null
     var onState: (State) -> Unit = {}
     /** The user has chosen others in Windows. */
     var onNewColors: () -> Unit = {}
@@ -62,7 +64,9 @@ class Session private constructor(private val context: Context) : Link.Listener 
     @Volatile var onSoundHint: (Sound.Hint) -> Unit = {}
     @Volatile private var visible = false
     val camera = Camera(context)
+    val microphone = Microphone(context)
     val wifi = Wifi(context)
+    private val motor = Motor(context)
     private var process: Process? = null
     @Volatile private var bgAotProcess: Process? = null
     private var lastAppInstallStamp: String? = null
@@ -108,6 +112,7 @@ class Session private constructor(private val context: Context) : Link.Listener 
     fun seen(yes: Boolean) {
         if (yes) link?.size(WIDTH, HEIGHT) else link?.size(0, 0)
         camera.seen(yes)
+        microphone.seen(yes)
         wifi.seen(yes)
         visible = yes
         device?.seen(yes)
@@ -325,6 +330,7 @@ class Session private constructor(private val context: Context) : Link.Listener 
                     later { become(State.Unpacking(Windows.Work.COMPILE, done, amount = detail, counter = counter)) }
                 }
                 if (round != mine) return@Thread
+                windows.enableWp7FastAppSwitching()
                 later {
                     // The time this took does not count between restarts, or a Windows that never comes up would be
                     // started for ever when the drive is put back each time.
@@ -354,7 +360,7 @@ class Session private constructor(private val context: Context) : Link.Listener 
         link = Link(socket, WIDTH, HEIGHT, this, sound).also { l ->
             device = Device(context, main, l::tell).apply { seen(visible); start() }
             camera.begin(l::tell)
-            wifi.begin(l::tell)
+            wifi.begin(l::tell, l::sendLine)
         }
         windows.checkRemoteImageUpdateInBackground()
         watchSetup(mine)
@@ -515,7 +521,11 @@ class Session private constructor(private val context: Context) : Link.Listener 
 
     override fun onCamera(line: String, memory: java.io.FileDescriptor?) = camera.take(line, memory)
 
+    override fun onMicrophone(line: String, memory: java.io.FileDescriptor?) = microphone.take(line, memory)
+
     override fun onWifi(line: String) = wifi.take(line)
+
+    override fun onMotor(line: String) = motor.take(line)
 
     override fun onColors(light: Boolean, accent: Int) {
         main.post {
@@ -526,7 +536,11 @@ class Session private constructor(private val context: Context) : Link.Listener 
         }
     }
 
-    override fun onGone() = camera.gone()
+    override fun onGone() {
+        camera.gone()
+        microphone.gone()
+        motor.stop()
+    }
 
     override fun onEnded(restart: Boolean) {
         val mine = round
