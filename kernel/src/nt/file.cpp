@@ -332,6 +332,10 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
 
     int fd;
     bool dir = S_ISDIR(sb.st_mode);
+    // FILE_SUPERSEDE / FILE_OVERWRITE / FILE_OVERWRITE_IF truncate an existing file via ftruncate(fd, 0) even when
+    // the caller's desired access omits write rights (e.g. SYNCHRONIZE | FILE_READ_ATTRIBUTES on *.setting files).
+    bool replaces = exists && !dir &&
+                    (disposition == FILE_SUPERSEDE || disposition == FILE_OVERWRITE || disposition == FILE_OVERWRITE_IF);
     if (dir) {
         fd = ::open(rp.host.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     } else {
@@ -339,12 +343,10 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
         const int through = options & FILE_WRITE_THROUGH ? O_DSYNC : 0;
         // Several programs may append to one file, each with its own handle: the host's kernel finds the end as it writes.
         const int append = only_appends(access) ? O_APPEND : 0;
-        fd = wants_write(access) ? ::open(rp.host.c_str(), O_RDWR | O_CLOEXEC | through | append) : -1;
+        fd = (wants_write(access) || replaces) ? ::open(rp.host.c_str(), O_RDWR | O_CLOEXEC | through | append) : -1;
         if (fd < 0) fd = ::open(rp.host.c_str(), O_RDONLY | O_CLOEXEC);
     }
     if (fd < 0) return errno_status(errno);
-    bool replaces = exists && !dir &&
-                    (disposition == FILE_SUPERSEDE || disposition == FILE_OVERWRITE || disposition == FILE_OVERWRITE_IF);
     const NTSTATUS opened = share_open(fd, access | (replaces ? 0x2u : 0u), share, !(options & FILE_COMPLETE_IF_OPLOCKED));
     s = opened;
     if (!nt_success(s)) {
