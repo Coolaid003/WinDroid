@@ -217,7 +217,8 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
         return st::SUCCESS;
     }
     ResolvedPath rp;
-    s = resolve_nt_path(path, rp);
+    // Only fall back to 1440x2560 assets when opening an existing file, never when creating/overwriting.
+    s = resolve_nt_path(path, rp, disposition == FILE_OPEN);
     if (!nt_success(s)) {
         PN_TRACE("    open %s: 0x%x", narrow(path).c_str(), s);
         return s;
@@ -1160,7 +1161,8 @@ NTSYS(NtDeleteFile) {
     NTSTATUS s = object_path(c.arg(0), path);
     if (!nt_success(s)) return s;
     ResolvedPath rp;
-    s = resolve_nt_path(path, rp);
+    // Never redirect deletes to the 1440x2560 fallback asset.
+    s = resolve_nt_path(path, rp, false);
     if (!nt_success(s)) return s;
     if (!rp.exists) return st::OBJECT_NAME_NOT_FOUND;
     struct stat sb;

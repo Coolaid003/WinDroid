@@ -36,6 +36,7 @@ class MainActivity : Activity() {
     private lateinit var session: Session
     private lateinit var updater: AppUpdater
     private lateinit var screen: Screen
+    private lateinit var viewport: FrameLayout
     private lateinit var root: FrameLayout
     private lateinit var panel: Panel
 
@@ -60,9 +61,12 @@ class MainActivity : Activity() {
         }
 
         screen = Screen(this)
+        viewport = FrameLayout(this).apply {
+            addView(screen, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
+        }
         root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
-            addView(screen, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.CENTER))
+            addView(viewport, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             setOnApplyWindowInsetsListener { _, insets ->
                 bars = insets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()).top
                 session.displayTopInset = bars
@@ -152,10 +156,8 @@ class MainActivity : Activity() {
         val windows = session.state == Session.State.Running
         val on = if (session.state == Session.State.Starting) dark else look
         val topOffset = if (windows && !session.windows.extendIntoCutout) bars else 0
-        val lp = screen.layoutParams as FrameLayout.LayoutParams
-        if (lp.topMargin != topOffset) {
-            lp.topMargin = topOffset
-            screen.layoutParams = lp
+        if (viewport.paddingTop != topOffset) {
+            viewport.setPadding(0, topOffset, 0, 0)
         }
         val free = (root.height - topOffset - screen.height) / 2
         val beside = free >= look.epx(40)

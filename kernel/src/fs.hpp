@@ -61,7 +61,8 @@ struct ResolvedPath {
 };
 
 // Resolves an NT path. Returns OBJECT_PATH_SYNTAX_BAD / OBJECT_PATH_NOT_FOUND on failure.
-NTSTATUS resolve_nt_path(const std::u16string& nt, ResolvedPath& out);
+// When `allow_res_fallback` is false (e.g. creating/overwriting a file), missing <W>x<H> assets are not redirected.
+NTSTATUS resolve_nt_path(const std::u16string& nt, ResolvedPath& out, bool allow_res_fallback = true);
 // The host path of a file or folder on drive C:, as "\\Windows\\system.ini". Windows gives folders the spelling it likes
 // (AppRepository\PACKAGES), so the kernel itself must not put such a path together either.
 // If a folder on the way is missing, it is the path of that one.

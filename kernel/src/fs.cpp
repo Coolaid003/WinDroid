@@ -288,7 +288,7 @@ static bool leads_out(std::string& host) {
     return true;
 }
 
-NTSTATUS resolve_nt_path(const std::u16string& nt_in, ResolvedPath& out) {
+NTSTATUS resolve_nt_path(const std::u16string& nt_in, ResolvedPath& out, bool allow_res_fallback) {
     out = {};
     std::u16string p = nt_in;
     for (auto& c : p)
@@ -305,7 +305,7 @@ NTSTATUS resolve_nt_path(const std::u16string& nt_in, ResolvedPath& out) {
     if (starts_with_i(p, u"\\??\\") || starts_with_i(p, u"\\DosDevices\\") || starts_with_i(p, u"\\GLOBAL??\\")) {
         std::u16string rest = p.substr(p.find(u'\\', 1) + 1);
         std::u16string dev;
-        if (names(rest, u"GLOBALROOT")) return resolve_nt_path(rest.substr(10), out);
+        if (names(rest, u"GLOBALROOT")) return resolve_nt_path(rest.substr(10), out, allow_res_fallback);
         if (device_name(rest, dev)) {
             out.device = dev;
             return st::SUCCESS;
@@ -436,7 +436,7 @@ NTSTATUS resolve_nt_path(const std::u16string& nt_in, ResolvedPath& out) {
         bool last = k + 1 == comps.size();
         if (find_entry(dir == "/" ? "" : cur, name, real, link)) {
             cur = cur + "/" + real;
-        } else if (res_fallback(name, last, alt) && find_entry(dir == "/" ? "" : cur, alt, real, link)) {
+        } else if (allow_res_fallback && res_fallback(name, last, alt) && find_entry(dir == "/" ? "" : cur, alt, real, link)) {
             PN_INFO("[fs] res fallback %s -> %s", name.c_str(), real.c_str());
             cur = cur + "/" + real;
         } else {

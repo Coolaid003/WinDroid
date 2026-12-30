@@ -28,8 +28,10 @@ class Screen(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
     /** The surface as `Native` knows it, 0 without one. Owned by `handler` thread for EGL thread affinity. */
     private var window = 0L
     @Volatile private var frame: Frame? = null
-    private var targetWidth = Session.WIDTH
-    private var targetHeight = Session.HEIGHT
+    @Volatile private var targetWidth = Session.WIDTH
+    @Volatile private var targetHeight = Session.HEIGHT
+    @Volatile private var pendingWidth = Session.WIDTH
+    @Volatile private var pendingHeight = Session.HEIGHT
     /** What has changed since it was drawn last; empty: nothing, and nobody is about to draw. Its own lock. */
     private val changed = Rect()
     private val stats = Stats()
@@ -44,7 +46,10 @@ class Screen(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
 
     /** Updates the backing surface and aspect ratio for the active Windows resolution. */
     fun setResolution(w: Int, h: Int) {
-        if (w <= 0 || h <= 0 || (w == targetWidth && h == targetHeight)) return
+        if (w <= 0 || h <= 0) return
+        pendingWidth = w
+        pendingHeight = h
+        if (w == targetWidth && h == targetHeight) return
         targetWidth = w
         targetHeight = h
         holder.setFixedSize(w, h)
@@ -54,7 +59,9 @@ class Screen(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
     /** The frame is new, or this part of it has changed. From any thread; changes that come faster than the display are drawn once. */
     fun show(f: Frame, part: Rect? = null) {
         frame = f
-        if (f.width != targetWidth || f.height != targetHeight) {
+        if (f.width != pendingWidth || f.height != pendingHeight) {
+            pendingWidth = f.width
+            pendingHeight = f.height
             post { setResolution(f.width, f.height) }
         }
         synchronized(changed) {
