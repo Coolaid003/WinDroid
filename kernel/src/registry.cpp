@@ -1815,6 +1815,25 @@ static void mount_all() {
         plugin(microphone_plugin::kClass, microphone_plugin::kFile);
         if (speaker_is_on_the_drive() && apps_are_installed()) recording_endpoint(machine), recording_buffer(machine);
     }
+    // Open-source AAC Audio ReMuxer + Decoder MFTs (pntaac.dll) replacing MSAudDecMFT.dll's clipsp-gated CLSIDs
+    // so MediaTranscoder can save .m4a recordings (Voice Recorder) and MFMediaEngine can decode AAC playback.
+    {
+        constexpr const char16_t* kAacClsids[] = {
+            u"{BBA922ED-0AB7-40A7-9E69-495984866A23}",  // Microsoft AAC Audio ReMuxer MFT
+            u"{32D186A7-218F-4C75-8876-DD77273A8999}",  // Microsoft AAC Audio Decoder MFT
+        };
+        const bool aac64 = access(path_on_c(u"\\Windows\\System32\\pntaac.dll").c_str(), F_OK) == 0;
+        const bool aac32 = access(path_on_c(u"\\Windows\\SysArm32\\pntaac.dll").c_str(), F_OK) == 0;
+        for (const char16_t* clsid : kAacClsids) {
+            if (aac64) plugin(clsid, u"pntaac.dll");
+            if (aac32) {
+                RegNode* cls = &machine;
+                for (const char16_t* k : {u"SOFTWARE", u"Classes", u"WowAA32Node", u"CLSID", clsid, u"InprocServer32"}) cls = &ensure(*cls, k, false);
+                set_sz(*cls, u"", u"%SystemRoot%\\System32\\pntaac.dll", reg::REG_EXPAND_SZ);
+                set_sz(*cls, u"ThreadingModel", u"Both");
+            }
+        }
+    }
     // Older kernels had a driver of their own for sound, and wrote this file for it. The image has none.
     const std::string ini = path_on_c(u"\\Windows\\system.ini");
     if (FILE* f = fopen(ini.c_str(), "re")) {
