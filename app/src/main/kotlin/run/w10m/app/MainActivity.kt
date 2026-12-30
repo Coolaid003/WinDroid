@@ -39,9 +39,8 @@ class MainActivity : Activity() {
     private lateinit var root: FrameLayout
     private lateinit var panel: Panel
 
-    /** The same in black: Windows starts in black whatever its colours are, and nothing is to flash before that. */
-    private lateinit var black: Panel
-    private lateinit var dark: Look
+    /** Cover any remaining frame from a previous session until Windows paints its first one. */
+    private lateinit var black: View
     private lateinit var guide: Guide
     private lateinit var menu: ImageView
     private lateinit var fpsBadge: TextView
@@ -74,7 +73,9 @@ class MainActivity : Activity() {
             if (yes) applyDisplayRefreshRate()
             session.seen(yes)
         }
-        screen.onTouch = { ms, fingers -> session.link?.touch(ms, fingers) }
+        screen.onTouch = { ms, fingers ->
+            if (session.state == Session.State.Running) session.link?.touch(ms, fingers)
+        }
         session.onNewFrame = { f, part ->
             screen.show(f, part)
             if (session.windows.showFps) countHudFrame()
@@ -108,9 +109,8 @@ class MainActivity : Activity() {
     private fun pages() {
         look = Look(this)
         root.removeViews(1, root.childCount - 1)
-        dark = Look(this, look.colors.copy(light = false))
         panel = Panel(this, look, session, ::pick) { settings(SettingsActivity.LOGS) }
-        black = Panel(this, dark, session, ::pick) { settings(SettingsActivity.LOGS) }
+        black = View(this).apply { setBackgroundColor(Color.BLACK) }
         guide = Guide(this, look, session.windows.limit, start = { session.start() }, despite = { session.startDespite() })
         menu = look.iconButton(R.drawable.ic_settings, R.string.menu) { settings(null) }
         fpsBadge = TextView(this).apply {
@@ -141,7 +141,7 @@ class MainActivity : Activity() {
     /** Beside Windows, where the phone's screen is longer than that of Windows; over it, and hardly to be seen, where it is not. */
     private fun placeMenu() {
         val windows = session.state == Session.State.Running
-        val on = if (session.state == Session.State.Starting) dark else look
+        val onBlack = black.visibility == View.VISIBLE
         val free = (root.height - screen.height) / 2
         val beside = free >= look.epx(40)
         // Below the camera, if that is in the corner's height and there is room.
@@ -149,8 +149,8 @@ class MainActivity : Activity() {
         menu.translationY = menuY
         fpsBadge.translationY = menuY
         // It is white on black there, whatever Windows' colours are: what is beside Windows' screen is black.
-        menu.imageTintList = ColorStateList.valueOf(if (!windows) on.fore else if (beside) 0xBFFFFFFF.toInt() else Color.WHITE)
-        menu.background = look.pressed(ColorDrawable(if (windows && !beside) 0x66000000 else 0), if (windows) 0x33FFFFFF else on.part(0.2f))
+        menu.imageTintList = ColorStateList.valueOf(if (onBlack) Color.WHITE else if (!windows) look.fore else if (beside) 0xBFFFFFFF.toInt() else Color.WHITE)
+        menu.background = look.pressed(ColorDrawable(if (windows && !beside) 0x66000000 else 0), if (windows || onBlack) 0x33FFFFFF else look.part(0.2f))
         menu.alpha = if (windows && !beside) 0.5f else 1f
     }
 
@@ -327,26 +327,22 @@ class MainActivity : Activity() {
     }
 
     private fun show(s: Session.State) {
-        val windows = s == Session.State.Running
+        val boot = s == Session.State.Starting && !session.settingUp
+        val closing = s == Session.State.Closing && session.showFarewell
+        val fullscreen = boot || closing || s == Session.State.Running
         if (look.old()) pages()
         guide.show(s == Session.State.Limited)
-        for (p in listOf(panel, black)) {
-            p.animate().cancel()
-            val here = if (s == Session.State.Starting) black else panel
-            if (windows && p.visibility == View.VISIBLE) {
-                p.animate().alpha(0f).setDuration(300).withEndAction { p.visibility = View.GONE }
-            } else {
-                p.alpha = 1f
-                p.visibility = if (!windows && p === here) View.VISIBLE else View.GONE
-                if (p.visibility == View.VISIBLE) p.show(s)
-            }
-        }
-        Look.dress(this, light = look.colors.light && s != Session.State.Starting)
-        // Windows has the whole screen; the time and the battery stay to be seen for who waits for a download.
-        window.insetsController?.apply { if (windows) hide(WindowInsets.Type.systemBars()) else show(WindowInsets.Type.systemBars()) }
+        // Show the first frame immediately. During an orderly shutdown Windows keeps drawing
+        // until its services exit, including its own goodbye screen.
+        black.visibility = if (boot) View.VISIBLE else View.GONE
+        panel.visibility = if (fullscreen) View.GONE else View.VISIBLE
+        if (!fullscreen) panel.show(s)
+        menu.visibility = if (closing) View.GONE else View.VISIBLE
+        Look.dress(this, light = look.colors.light && !fullscreen)
+        window.insetsController?.apply { if (fullscreen) hide(WindowInsets.Type.systemBars()) else show(WindowInsets.Type.systemBars()) }
         placeMenu()
         updateFpsHud()
-        if (s is Session.State.Unpacking) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (s is Session.State.Unpacking || closing) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
     /** Keys of a keyboard. */
