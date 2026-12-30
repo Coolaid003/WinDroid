@@ -47,6 +47,7 @@ constexpr u32 kAotFlagPrecompileComplete = 1u << 0;  // written by offline --aot
 constexpr size_t kMaxAotFileBytes = 1024u << 20;      // 1 GiB sanity cap per module file (fits large ARM32 DLLs such as venetium_engine.dll, < 4 GiB u32 offset)
 constexpr size_t kMaxModuleCodeBytes = 512u << 20;    // max raw ARM64 code bytes per module
 constexpr size_t kMaxModuleBlocks = 2500000;          // max blocks per module
+constexpr size_t kMaxRewrittenBytes = 4u << 20;        // a larger file is not written again for what a program adds at run time
 constexpr size_t kMaxTrackedModules = 512;
 
 static_assert(sizeof(Dynarmic::A32::AotReloc) == 8);
@@ -462,6 +463,16 @@ bool merge_and_save_aot_file(const AotModule& mod, u64 abi_hash, std::vector<Dyn
     if (lfd < 0) return false;
     flock(lfd, LOCK_EX);
 
+    // A large complete file can have come since this program mapped the module: persist_batch() looks at the size it had
+    // then. For a few blocks more, all of it would be read and written again, up to kMaxAotFileBytes each time.
+    AotFileHeader there{};
+    size_t there_bytes = 0;
+    if (!precompile_complete && read_aot_header(mod.aot_path, there, there_bytes) && there_bytes > kMaxRewrittenBytes &&
+        (there.flags & kAotFlagPrecompileComplete) != 0 && validate_header(there, there_bytes, mod.origin, abi_hash)) {
+        ::close(lfd);
+        return false;
+    }
+
     std::vector<Dynarmic::A32::AotBlock> existing;
     u32 existing_flags = 0;
     size_t existing_file_bytes = 0;
@@ -534,7 +545,7 @@ void persist_batch(std::vector<Dynarmic::A32::AotBlock>&& batch) {
         AotModule* m = g_module_slots[idx];
         // Skip runtime rewrites for large pre-compiled .aot files (> 4 MiB) or relocated modules whose canonical
         // fixed-base .aot file already exists on disk (prevents clobbering fixed-base caches).
-        if (m->map_size > (4u << 20)) continue;
+        if (m->map_size > kMaxRewrittenBytes) continue;
         if (!m->map_base && has_valid_other_base_aot(m->aot_path, m->host_path, m->origin, abi)) continue;
         size_t total_blks = 0, total_bytes = 0;
         if (merge_and_save_aot_file(*m, abi, std::move(list), &total_blks, &total_bytes)) {
