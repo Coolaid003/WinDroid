@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "dynarmic/interface/A32/aot.h"
 #include "dynarmic/interface/A32/config.h"
 #include "dynarmic/interface/halt_reason.h"
 
@@ -86,6 +87,19 @@ public:
 
     /// Clears exclusive state for this core.
     void ClearExclusiveState();
+
+    /// PocketNT: sets guest TPIDRURW (TEB32) when inline_windows_cp15 is enabled.
+    void SetTpidrurw(std::uint32_t value);
+
+    /// PocketNT: persistent AOT translation cache interface.
+    static std::uint64_t ComputeAotAbiHash(const UserConfig& conf);
+    std::uint64_t AotAbiHash() const;
+    void ClearCacheNow();
+    void SetAotRecording(bool enable);
+    std::vector<AotBlock> DrainRecordedAotBlocks();
+    std::size_t LoadAotBlocks(const std::vector<AotBlock>& blocks, std::size_t max_bytes = 48u << 20);
+    std::vector<std::uint64_t> PrecompileBlock(std::uint64_t location);
+    AotStats GetAotStats() const;
 
     /**
      * Returns true if Jit::Run was called but hasn't returned yet.

@@ -19,9 +19,17 @@ data class UpdateManifest(
     val sha256: String,
     /** Matching `windows.w10p` release tag for this APK (e.g. `v0.7.6`), or empty if unspecified. */
     val imageTag: String,
-    /** What's new, shown in the update dialog and Settings; may be empty. */
+    /** What's new; may be empty. The app shows [brief]. */
     val notes: String,
 ) {
+    /** [notes] short enough for a dialog, whatever was published. */
+    val brief: String
+        get() {
+            val lines = notes.lines().map(String::trim).filter(String::isNotEmpty)
+            val shown = lines.take(BRIEF_LINES).map { if (it.length <= BRIEF_CHARS) it else it.take(BRIEF_CHARS - 1).trimEnd() + "…" }
+            return (if (lines.size > BRIEF_LINES) shown + "…" else shown).joinToString("\n")
+        }
+
     val tag: String get() = tagOf(versionName)
     val apkName: String get() = apkNameOf(versionName)
 
@@ -50,6 +58,8 @@ data class UpdateManifest(
         const val MAX_BYTES = 64 * 1024
         const val MAX_APK_BYTES = 512L shl 20
         const val MAX_NOTES_CHARS = 4000
+        private const val BRIEF_LINES = 5
+        private const val BRIEF_CHARS = 100
 
         private const val MAX_VERSION_CODE = 2_100_000_000L
         private val VERSION_NAME = Regex("[0-9]{1,4}\\.[0-9]{1,4}\\.[0-9]{1,4}")

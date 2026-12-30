@@ -2,12 +2,17 @@
 
 Versions before 0.7.3 were never published; they are listed so that the numbers make sense.
 
-## 0.7.9-beta1
+## 0.7.9
 
-- **Native Microsoft Edge browser restored**: Flight-signed `MicrosoftEdge.appx` is automatically registered and set as the default browser (`http`/`https`/`.htm`/`.html`/`.pdf`) via the bundled `setup.exe` v1.4.0 overlay, with kernel fixes for `SystemCodeIntegrityInformation` (`0x67`), `NtOpenPrivateNamespace` (`STATUS_OBJECT_PATH_NOT_FOUND`), and `NtSetInformationProcess` (`0x3E`/`0x46`/`0x4D`/`0x4E`) so Edge and its `edgehtml.dll`/`chakra.dll` content renderer (`MicrosoftEdgeCP.exe`) launch and load web pages cleanly.
-- **Two-way Windows ↔ Android File Transfer (`FilesActivity`)**: browse `Downloads`, `Documents`, `Pictures`, `Videos`, `Music`, and `C:\` directly from WinDroid Settings or launcher shortcut; import multi-file or recursive folders from Android, export to Android `Downloads/WinDroid/`, Save As, Share / Open in Android, rename/delete/mkdir, and one-tap install Windows packages.
-- **Built-in Web Device Portal (`WebPortal`, port 8080)**: on-demand HTTP Device Portal accessible from LAN PCs or locally inside Microsoft Edge (`http://127.0.0.1:8080`) for two-way file transfer, package sideloading with live status polling, and kernel log viewing.
-- **Universal Windows 10 Mobile App Installer (`InstallActivity` + `AppInstaller` + `setup.exe install-queue`)**: supports `.appx`, `.appxbundle`, `.msix`, `.msixbundle`, `.xap`, `.cer`/`.crt`, and `.zip` packages — including unsigned and debug-signed builds — with Developer Mode loose registration fallback, automatic `MinVersion` clamping to `10.0.15254.0`, `MaxUnsignedApp` limit removal, auto-dependency & `.cer` certificate installation, plus Android `ACTION_VIEW` file-click and `ACTION_SEND` Share-to-Windows integration.
+- **Microsoft Edge is back**: Windows' own browser opens web pages and is the default for links, `.htm` and `.pdf`.
+- **File transfer between Windows and Android**: in Settings, by a long press on the icon, or from a PC's browser (Web Device Portal,
+  port 8080, off until you turn it on).
+- **Install Windows apps from Android**: `.appx`, `.msix`, their bundles, `.xap`, `.cer` and `.zip`; open or share the file.
+- **New performance settings**: draw apps with the GPU, choose the refresh rate, show the frame rate, and compile 32-bit apps ahead so
+  that they start faster. Compiling ahead is off at first: it takes minutes and up to 15 GB of storage.
+- **Fixes for Android 12 and the update dialog**: Windows starts on Android 12 with Linux 4.14, and the notes in the dialog are short,
+  so its buttons stay on the screen.
+- 32-bit XNA games no longer crash or stay black, and textures shared between programs show every change.
 
 ## 0.7.8
 

@@ -38,6 +38,9 @@ struct Header {
     u32 lacks;               // Lack bits
     char name[96];           // the GPU's
     char why[160];           // it ends
+    // Appended at the end so pntd3d.dll's field offsets remain unchanged:
+    u32 skip_self_test;      // kernel -> pntgpu: an earlier pntgpu in this session already passed draws_and_shares()
+    u32 use_copy;            // bidirectional: 1 if VK_KHR_external_memory_fd was not usable
 };
 // Direct3D 11.0 has these and some phones' GPUs do not. A program that is exempt gets the driver all the same; when it
 // makes a shader (or a query) that needs one of them, that fails, and WARP takes over for the rest of the session.
@@ -47,12 +50,31 @@ enum Features : u8 { Sampled = 1, Target = 2, Blendable = 4, Depth = 8, Vertex =
 // D3DKMTEscape on the GPU adapter: driver-private data for the kernel.
 struct Escape {
     static constexpr u32 kMagic = 0x47544E50;  // "PNTG"
-    enum : u32 { Connect = 1, AddArena, Wake, Wait, Disconnect, Unfit };
+    enum : u32 { Connect = 1, AddArena, Wake, Wait, Disconnect, Unfit, Copy };
     u32 magic, op;
-    u32 a, b;   // AddArena: kind, and out its number. Wait: the submission, milliseconds. Unfit: Lack bits
-    u64 p;      // Connect: out the ring's address. AddArena: size, and out its address
+    u32 a, b;   // AddArena: kind, and out its number. Wait: the submission, milliseconds. Unfit: Lack bits. Copy: byte count
+    u64 p;      // Connect: out the ring's address. AddArena: size, and out its address. Copy: pointer to CopyArgs
     u32 link, pad;  // out of Connect: which Vulkan process, for all the others
 };
+
+struct CopyArgs {
+    u64 dst;
+    u64 src;
+};
+
+// A texture that processes share is memory of the kernel's (win32k/dxgk_share.cpp), into which each process copies what
+// it has drawn. This stands behind the pixels, so that a process with an image of its own on the GPU sees that the memory has
+// become newer than the image. `changes` goes on after each change: by the driver when it has copied a picture there, and by
+// the kernel when WARP has done commands that draw into the texture. While it has such commands, `drawing` is not 0: the memory may
+// change at any moment then, and the kernel hears of their end a little later than the program itself.
+struct SharedTail {
+    volatile u32 changes, drawing;
+    volatile u32 outside;  // from the kernel: another process has it, or can open it without a word, by its global handle
+    u32 pad;
+    u64 id;  // the same in all processes, wherever they see the memory; never 0
+};
+constexpr u32 kSharedTail = 64;  // the room for it
+constexpr u64 shared_tail_at(u64 size) { return (size + 63) & ~u64(63); }  // size: of the pixels, as the texture was made
 
 // The kernel to the Vulkan process, on their socket; the answer comes with the arena's descriptor.
 struct ArenaRequest {

@@ -376,7 +376,7 @@ host and the oldest services, and all of Windows ends with them.
 | The kernel's own | 1: the session host; one of its threads starts the processes | 3: launcher, zygote, host |
 | Only for observation | 0 | 2: cmd.exe, svctable.exe |
 | While sound is playing | +1 `audiodg.exe`, which ends about 30 seconds after the last sound; the thread that plays is in the app's own process (section 26) | Same as left |
-| Programs that use Direct3D | Only StartHost.exe, and only with `POCKETNT_GPU=1`: +1 `pntgpu`. Off by default, WARP is used and there is no such process (see 07-graphics.md section 13.13) | Same as left |
+| Programs that use Direct3D | Only StartHost.exe, and only with `POCKETNT_GPU=1`: +1 `pntgpu` (with names or `apps` in that variable, for tests: +1 for each such program). Off by default, WARP is used and there is no such process (see 07-graphics.md section 13.13) | Same as left |
 
 All others are Windows' processes (at most 25 with the old image plus PhoneSvc, 24 once stable; for the numbers of the new image
 see 01-image.md). So the only way to have fewer processes is to merge or remove service groups of Windows.
@@ -961,7 +961,7 @@ index), port (the release of ALPC data views, requests not yet received when the
 server process is ended), remote (mapping into another process), link (registry links), full (disk full), net (section 15), wfp
 (the device of the firewall rules: saving, committing, refusing requests it does not know, 06-provisioning.md section 8), trace
 (ETW), critical (critical processes), protect (protected processes), jit (code generated at run time: memory with the "jump
-targets" flag and function tables that grow, used by the script engine chakra.dll), m4, quota, torn (graphics), trap (exceptions,
+targets" flag and function tables that grow, used by the script engine chakra.dll), m4, quota, torn, gpu (graphics), trap (exceptions,
 APCs, callback frames), stack (growth and exhaustion of the stack), wait (an event releases everyone waiting), window (MinUser
 windows), messages, queue, touch (08-input.md section 7), dwm (07-graphics.md), disk, cpu (the features of the processor, section
 5), outside (paths do not lead out of the drive, section 6), position (several processes share one file position, section 3), path

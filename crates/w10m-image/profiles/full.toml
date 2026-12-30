@@ -165,10 +165,18 @@ reason = "as BootPrep.exe does; profile of LocalSystem"
 [[ours]]
 path = 'Windows\System32\pntd3d.dll' # the kernel and the app look for this name
 source = 'work/build/driver/pntd3d.dll'
-sha256 = '907ea729aa149796be7f5cacc046d0c5db92d8db5b60bc2f3dc736d3c1558201'
+sha256 = '2c9a64117d0f77115de655989de2e8994471b8a8df5065ba72717d528e0ae837'
 rights_of = 'Windows\System32\d3d10warp.dll'
 made_by = 'kernel/driver/umd/build.sh'
 reason = "Direct3D 11 driver for the phone's GPU; Start uses it if the user switches it on"
+
+[[ours]]
+path = 'Windows\SysArm32\pntd3d.dll'
+source = 'work/build/driver/arm/pntd3d.dll'
+sha256 = '9d1b16ada54569d3d2118dd9a9d206f2a62bf9f3e0c383b6f9606f5a7c45f3f2'
+rights_of = 'Windows\SysArm32\d3d10warp.dll'
+made_by = 'kernel/driver/umd/build.sh'
+reason = "the same for 32-bit programs: only those that POCKETNT_GPU names use it, and the app names none"
 
 # Only together with a kernel that has sound (kernel/driver/speaker): it announces the device and starts the three sound
 # services by itself when this file is on the drive.

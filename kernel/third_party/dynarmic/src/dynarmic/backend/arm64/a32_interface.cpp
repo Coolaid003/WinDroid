@@ -128,6 +128,39 @@ struct Jit::Impl final {
         current_state.exclusive_state = false;
     }
 
+    void SetTpidrurw(std::uint32_t value) {
+        current_state.tpidrurw = value;
+    }
+
+    std::uint64_t AotAbiHash() const {
+        return current_address_space.AotAbiHash();
+    }
+
+    void ClearCacheNow() {
+        ASSERT(!jit_interface->is_executing);
+        current_address_space.ClearCache();
+    }
+
+    void SetAotRecording(bool enable) {
+        current_address_space.SetAotRecording(enable);
+    }
+
+    std::vector<AotBlock> DrainRecordedAotBlocks() {
+        return current_address_space.DrainRecordedAotBlocks();
+    }
+
+    std::size_t LoadAotBlocks(const std::vector<AotBlock>& blocks, std::size_t max_bytes) {
+        return current_address_space.LoadAotBlocks(blocks, max_bytes);
+    }
+
+    std::vector<std::uint64_t> PrecompileBlock(std::uint64_t location) {
+        return current_address_space.PrecompileBlock(location);
+    }
+
+    AotStats GetAotStats() const {
+        return current_address_space.GetAotStats();
+    }
+
     void DumpDisassembly() const {
         ASSERT_FALSE("Unimplemented");
     }
@@ -240,6 +273,42 @@ void Jit::SetFpscr(std::uint32_t value) {
 
 void Jit::ClearExclusiveState() {
     impl->ClearExclusiveState();
+}
+
+void Jit::SetTpidrurw(std::uint32_t value) {
+    impl->SetTpidrurw(value);
+}
+
+std::uint64_t Jit::ComputeAotAbiHash(const UserConfig& conf) {
+    return Backend::Arm64::A32AddressSpace::ComputeAotAbiHash(conf);
+}
+
+std::uint64_t Jit::AotAbiHash() const {
+    return impl->AotAbiHash();
+}
+
+void Jit::ClearCacheNow() {
+    impl->ClearCacheNow();
+}
+
+void Jit::SetAotRecording(bool enable) {
+    impl->SetAotRecording(enable);
+}
+
+std::vector<AotBlock> Jit::DrainRecordedAotBlocks() {
+    return impl->DrainRecordedAotBlocks();
+}
+
+std::size_t Jit::LoadAotBlocks(const std::vector<AotBlock>& blocks, std::size_t max_bytes) {
+    return impl->LoadAotBlocks(blocks, max_bytes);
+}
+
+std::vector<std::uint64_t> Jit::PrecompileBlock(std::uint64_t location) {
+    return impl->PrecompileBlock(location);
+}
+
+AotStats Jit::GetAotStats() const {
+    return impl->GetAotStats();
 }
 
 void Jit::DumpDisassembly() const {

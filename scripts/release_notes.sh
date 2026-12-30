@@ -6,7 +6,9 @@
 # Usage:
 #   scripts/release_notes.sh <tag> [previous_tag] [--plain]
 #
-# With --plain, outputs clean plain text suitable for Android's in-app update dialog (`update.json`).
+# With --plain, prints the short list for the app's update dialog (`update.json`): the bold heading of each entry
+# ("- **Heading**: ..."), or else its first sentence, in at most 5 lines of 80 characters. With long notes the dialog of
+# 0.7.7 had its buttons beyond the screen, so give every entry of the changelog such a heading, the most important first.
 set -euo pipefail
 
 TAG="${1:-}"
@@ -87,30 +89,27 @@ if [[ -z "${RAW//[[:space:]]/}" ]]; then
 fi
 
 if [[ "$MODE" == "plain" ]]; then
-  # Join wrapped bullet continuation lines, strip markdown bold/backticks/heading hashes for Android AlertDialog.
+  # Join the wrapped lines of each entry, then keep its heading only.
   printf '%s\n' "$RAW" | awk '
-    /^###[[:space:]]+/ {
-      if (cur != "") { print cur; cur = "" }
-      sub(/^###[[:space:]]+/, "")
-      print $0 ":"
-      next
-    }
-    /^[[:space:]]*$/ {
-      if (cur != "") { print cur; cur = "" }
-      next
-    }
-    /^- / {
-      if (cur != "") print cur
-      cur = $0
-      next
-    }
-    {
-      sub(/^[[:space:]]+/, "")
-      if (cur != "") cur = cur " " $0
-      else cur = $0
-    }
-    END { if (cur != "") print cur }
-  ' | sed -E 's/\*\*([^*]+)\*\*/\1/g; s/`([^`]+)`/\1/g; s/\[([^]]+)\]\([^)]+\)/\1/g'
+    function flush() { if (cur != "") print cur; cur = "" }
+    /^#/ || /^[[:space:]]*$/ { flush(); next }
+    /^- / { flush(); cur = substr($0, 3); next }
+    { sub(/^[[:space:]]+/, ""); cur = (cur == "" ? $0 : cur " " $0) }
+    END { flush() }
+  ' | python3 -c '
+import re, sys
+LINES, CHARS = 5, 80
+notes = []
+for entry in sys.stdin.read().splitlines():
+    bold = re.match(r"\*\*(.{15,}?)\*\*(?=[:.]|$)", entry)
+    text = bold.group(1) if bold else re.split(r"(?<=[.!?])\s", entry)[0]
+    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text).replace("**", "").replace("`", "").strip().rstrip(".:")
+    if len(text) > CHARS:
+        text = text[:CHARS - 1].rsplit(" ", 1)[0].rstrip(" ,;:") + "…"
+    if text:
+        notes.append("- " + text)
+print("\n".join(notes[:LINES]))
+'
 else
   printf '%s\n' "$RAW"
   if [[ -n "$TAG" && -n "$PREVIOUS_TAG" ]]; then

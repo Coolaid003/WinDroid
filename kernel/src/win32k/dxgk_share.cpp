@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "../../driver/common/protocol.hpp"
 #include "../dcomp/driver.hpp"
 #include "../log.hpp"
 #include "../syscall.hpp"
@@ -27,6 +28,8 @@
 namespace pn::win32k {
 
 namespace dxgk {
+
+using ::gpu::kSharedTail, ::gpu::shared_tail_at, ::gpu::SharedTail;
 
 std::shared_ptr<pn::Object> make_shared_proxy() { return std::make_shared<Shared>(); }
 
@@ -107,12 +110,13 @@ SharedThing* new_texture(u64 runtime, u32 runtime_size, u64 driver, u32 driver_s
     auto* t = shm_new<SharedThing>();
     copy(t->runtime, runtime, runtime_size);
     copy(t->driver, driver, driver_size);
+    t->made_by = getpid();
     return t;
 }
 
 u64 add_part(SharedThing& t, u64 size, u64 data, u32 data_size) {
     constexpr u64 kAlign = 0x10000;
-    const u64 block = shm_alloc_large(align_up(size, kPage) + kAlign);
+    const u64 block = shm_alloc_large(align_up(shared_tail_at(size) + kSharedTail, kPage) + kAlign);
     if (!block) {
         PN_INFO("[dxgk] the session has no memory left for a shared texture of %llu bytes", static_cast<unsigned long long>(size));
         return 0;
@@ -123,7 +127,14 @@ u64 add_part(SharedThing& t, u64 size, u64 data, u32 data_size) {
     if (counted()) logf("[texture] + %llu", static_cast<unsigned long long>(size));
     p.memory = align_up(p.block, kAlign);
     copy(p.data, data, data_size);
+    auto* tail = gp<SharedTail>(p.memory + shared_tail_at(size));
+    tail->changes = tail->drawing = tail->outside = 0;
+    tail->id = p.memory;
     return p.memory;
+}
+
+void seen_outside(const SharedThing& t) {
+    for (auto& p : t.parts) __atomic_store_n(&gp<SharedTail>(p.memory + shared_tail_at(p.size))->outside, 1, __ATOMIC_RELEASE);
 }
 
 }  // namespace dxgk
@@ -186,6 +197,7 @@ NTSTATUS open_texture(const std::shared_ptr<Shared>& shared, const Opening& o) {
     resource->type = Object::Resource;
     resource->shared = shared;
     resource->device = o.device;
+    if (auto device = find(o.device, Object::Device); t.made_by != getpid() || !device || !device->by_gpu) seen_outside(t);  // WARP reads the memory
     u64 data = o.data, info = o.infos;
     for (const auto& part : t.parts) {
         auto a = std::make_shared<Object>();

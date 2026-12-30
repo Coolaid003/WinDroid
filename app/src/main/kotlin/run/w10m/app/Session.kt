@@ -22,8 +22,14 @@ class Session private constructor(private val context: Context) : Link.Listener 
         data object Limited : State
         /** The app has no files of Windows in it, or a newer image is available. [wrong]: what became of the last try. */
         data class Choose(val ask: Windows.Ask, val wrong: String?) : State
-        /** [amount] and [pace], of a download: how much of it is there, and how fast it comes. */
-        data class Unpacking(val work: Windows.Work, val done: Float?, val amount: String? = null, val pace: String? = null) : State
+        /** [amount] and [pace], of a download; [counter] and [amount] (filename) for AOT compilation. */
+        data class Unpacking(
+            val work: Windows.Work,
+            val done: Float?,
+            val amount: String? = null,
+            val pace: String? = null,
+            val counter: String? = null,
+        ) : State
         data object Starting : State
         data object Running : State
         /** Windows ends its programs and services and saves; it has been asked to. */
@@ -32,6 +38,9 @@ class Session private constructor(private val context: Context) : Link.Listener 
     }
 
     val windows = Windows(context)
+    /** Highest refresh rate reported by the active Android display, updated by MainActivity. */
+    @Volatile var displayMaxRefreshRate: Int = 60
+    fun targetRefreshRate(): Int = windows.effectiveRefreshRate(displayMaxRefreshRate)
     var state: State = State.Off
         private set
     var onState: (State) -> Unit = {}
@@ -55,6 +64,10 @@ class Session private constructor(private val context: Context) : Link.Listener 
     val camera = Camera(context)
     val wifi = Wifi(context)
     private var process: Process? = null
+    @Volatile private var bgAotProcess: Process? = null
+    private var lastAppInstallStamp: String? = null
+    private var appInstallPendingSince: Long = 0L
+    @Volatile private var forceAotRebuild = false
     /** Ends the processes of the last Windows. The next one waits for it, or its own would be ended as well. */
     private var ending: Thread? = null
     /** When Windows restarted by itself. */
@@ -72,7 +85,9 @@ class Session private constructor(private val context: Context) : Link.Listener 
         if (other) Log.i(TAG, "$s")
         state = s
         // In the other states the service is there.
-        if (other && s != State.Off && s != State.Limited && s !is State.Choose && s !is State.Failed) SessionService.update(context)
+        if (s != State.Off && s != State.Limited && s !is State.Choose && s !is State.Failed) {
+            if (other) SessionService.update(context) else if (s is State.Unpacking) SessionService.updateThrottled(context)
+        }
         onState(s)
         watchers.toList().forEach { it(s) }
     }
@@ -300,6 +315,17 @@ class Session private constructor(private val context: Context) : Link.Listener 
                 windows.unpack({ p -> main.post { if (round == mine) process = p else p.destroy() } }) { work, done ->
                     later { become(State.Unpacking(work, done)) }
                 }
+                if (round != mine) return@Thread
+                val forceFullAot = forceAotRebuild
+                forceAotRebuild = false
+                windows.precompileAot(
+                    force = forceFullAot,
+                    started = { p -> main.post { if (round == mine) process = p else p.destroy() } },
+                ) { done, detail, counter ->
+                    later { become(State.Unpacking(Windows.Work.COMPILE, done, amount = detail, counter = counter)) }
+                }
+                if (round != mine) return@Thread
+                windows.enableWp7FastAppSwitching()
                 later {
                     // The time this took does not count between restarts, or a Windows that never comes up would be
                     // started for ever when the drive is put back each time.
@@ -320,7 +346,7 @@ class Session private constructor(private val context: Context) : Link.Listener 
         become(State.Starting)
         val socket = "w10m.${android.os.Process.myPid()}.${System.nanoTime()}"
         val p = try {
-            windows.startKernel(socket, WIDTH, HEIGHT)
+            windows.startKernel(socket, WIDTH, HEIGHT, targetRefreshRate())
         } catch (e: java.io.IOException) {
             return fail("$e")
         }
@@ -360,8 +386,35 @@ class Session private constructor(private val context: Context) : Link.Listener 
             if (!busy && visible && windows.soundComesLater()) Toast.makeText(context, R.string.sound_later, Toast.LENGTH_LONG).show()
         }
         windows.tidy()
+        if (state == State.Running && !busy) checkBackgroundAppCompile(mine)
         if (busy) awake.acquire(60 * 60 * 1000L) else awake.release()
         main.postDelayed({ watchSetup(mine) }, 5000)
+    }
+
+    private fun checkBackgroundAppCompile(mine: Int) {
+        if (!windows.autoCompileAot) return
+        val current = windows.appInstallStamp()
+        val prev = lastAppInstallStamp
+        if (prev == null) {
+            lastAppInstallStamp = current
+            return
+        }
+        val now = SystemClock.uptimeMillis()
+        if (current != prev) {
+            lastAppInstallStamp = current
+            appInstallPendingSince = now
+            return
+        }
+        if (appInstallPendingSince == 0L || now - appInstallPendingSince < 12_000L) return
+        if (bgAotProcess?.isAlive == true) return
+        appInstallPendingSince = 0L
+        Thread({
+            if (round != mine) return@Thread
+            val p = windows.startBackgroundAot() ?: return@Thread
+            bgAotProcess = p
+            val code = runCatching { p.waitFor() }.getOrDefault(-1)
+            Log.i(TAG, "background AOT pass finished with code $code")
+        }, "aot-bg").start()
     }
 
     /** A volume key. False: Android is to have it. */
@@ -399,6 +452,15 @@ class Session private constructor(private val context: Context) : Link.Listener 
 
     fun stop() = stop(false)
 
+    /** Stops Windows (if running), clears the AOT cache, and restarts to recompile all 32-bit files from scratch. */
+    fun rebuildAot() {
+        whenOff {
+            windows.clearAotCache()
+            forceAotRebuild = true
+            start()
+        }
+    }
+
     private fun stop(byItself: Boolean) {
         end(byItself)
         next?.let { what ->
@@ -426,6 +488,10 @@ class Session private constructor(private val context: Context) : Link.Listener 
         awake.release()
         process?.let { ending = Thread { windows.end(it, byItself) }.apply { start() } }
         process = null
+        bgAotProcess?.let { runCatching { it.destroy() } }
+        bgAotProcess = null
+        lastAppInstallStamp = null
+        appInstallPendingSince = 0L
     }
 
     /** Triggers `setup.exe install-queue` inside the running Windows session to process queued app installs. */

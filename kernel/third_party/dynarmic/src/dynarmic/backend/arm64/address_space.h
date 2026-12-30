@@ -48,6 +48,8 @@ public:
 protected:
     virtual EmitConfig GetEmitConfig() = 0;
     virtual void RegisterNewBasicBlock(const IR::Block& block, const EmittedBlockInfo& block_info) = 0;
+    virtual void RecordAotBlock(const IR::Block&, const EmittedBlockInfo&) {}
+    virtual CodePtr TryLoadAotBlock(IR::LocationDescriptor) { return nullptr; }
 
     void ProtectCodeMemory() {
 #if defined(DYNARMIC_ENABLE_NO_EXECUTE_SUPPORT) || defined(__APPLE__) || defined(__OpenBSD__)
@@ -67,6 +69,7 @@ protected:
     void LinkBlockLink(u32 link, CodePtr target_ptr);
     void Relink(u32 target, CodePtr target_ptr);
     void Invalidate(const std::vector<u32>& gone);  // these targets
+    virtual void OnInvalidate(const std::vector<u32>&) {}
 
     FakeCall FastmemCallback(u64 host_pc);
     // PocketNT: translated code is left at this instruction. Called in a signal handler.
@@ -150,6 +153,7 @@ protected:
         RunCodeFuncType run_code;
         RunCodeFuncType step_code;
         void* return_to_dispatcher;
+        void* fast_dispatch = nullptr;
         void* return_from_run_code;
 
         void* read_memory_8;
