@@ -294,3 +294,20 @@ that Windows loads only at that moment, and the library was not there.
 
 So that the next log says more: the lines about an exception name the library and the callers now, and the last four are written once more
 behind the list of calls, where the log page shows them.
+
+## 13. 887a0004 in both camera apps when the GPU draws apps (repaired in 0.7.10)
+
+With 0.7.9 and "Draw apps and DWM with the GPU" on, a Galaxy S26 showed "Can't start your camera", `0xA00F4246(0x887A0004)`, in Windows' Camera, and
+"The camera does not work: 887a0004 (1)" in Camera+. The setting is the condition: with WARP both work.
+
+- 0x887A0004 is DXGI_ERROR_UNSUPPORTED. Media Foundation makes its Direct3D device with `D3D11_CREATE_DEVICE_VIDEO_SUPPORT`, and the
+  runtime accepts that only from a driver with the interface of 11.1. Ours had 11.0. [measured, in the virtual machine with the same setting]
+- With 11.1 the camera opened, but the preview was black: its pictures are NV12 textures, which the driver did not know. They are two
+  images on the GPU now, one of luma and one of colour (07-graphics.md section 13.20).
+- **Windows' Camera** [measured, with the final build]: preview, photos and change of camera, in the virtual machine with the GPU for all, for Start only
+  and off, and on a Pixel 10 with the GPU for all and for Start only.
+- **Camera+** [measured]: the same three settings in the virtual machine. On the Pixel only as far as Windows' question "Let Camera+ access your
+  camera?", which is for the owner of the phone to answer; so its preview there was not tested.
+- **Not tested:** the Galaxy S26 itself.
+- Video still fails: `0xA00F425D(0x80004005)`, as there is no recording of sound. Camera keeps the mode it was left in: after a try at a video it
+  opens in video mode the next time, with the button grey, until one goes back to photos with the small button beside it.
