@@ -23,7 +23,13 @@ struct KmtEscape {  // D3DKMT_ESCAPE
     UINT size, context;
 };
 LONG(WINAPI* g_escape)(const KmtEscape*);
+#if defined(_M_ARM) || defined(__arm__)
+constexpr u32 kArena = 32u << 20, kLargest = 4u << 20;
+constexpr u64 kReclaimBudget = 96u << 20;
+#else
 constexpr u32 kArena = 64u << 20, kLargest = 4u << 20;
+constexpr u64 kReclaimBudget = 256u << 20;
+#endif
 }  // namespace
 
 bool Client::escape(u32 op, u32 a, u32& b, u64& p) {
@@ -41,8 +47,8 @@ bool Client::connect() {
     u32 b = 0;
     u64 p = 0;
     if (!g_escape || !escape(gpu::Escape::Connect, 0, b, p)) return false;
-    header_ = reinterpret_cast<gpu::Header*>(p);
-    ring_ = reinterpret_cast<u8*>(p) + gpu::kHeader;
+    header_ = reinterpret_cast<gpu::Header*>(static_cast<uintptr_t>(p));
+    ring_ = reinterpret_cast<u8*>(static_cast<uintptr_t>(p)) + gpu::kHeader;
     head_ = header_->head;
     return true;
 }
@@ -158,6 +164,20 @@ bool Client::poll(u32 serial) {
     return done(serial);
 }
 
+void Client::fast_copy(void* dst, const void* src, u32 bytes) {
+    if (!bytes) return;
+#if defined(__arm__) || defined(_M_ARM)
+    if (bytes >= 32768u && g_escape) {
+        gpu::CopyArgs args{static_cast<u64>(reinterpret_cast<uintptr_t>(dst)),
+                           static_cast<u64>(reinterpret_cast<uintptr_t>(src))};
+        u32 b = 0;
+        u64 p = static_cast<u64>(reinterpret_cast<uintptr_t>(&args));
+        if (escape(gpu::Escape::Copy, bytes, b, p)) return;
+    }
+#endif
+    memcpy(dst, src, bytes);
+}
+
 u32 Client::add_arena(gpu::ArenaKind kind, u64 size) {
     u32 b = 0;
     u64 p = size;
@@ -172,7 +192,7 @@ u32 Client::add_arena(gpu::ArenaKind kind, u64 size) {
         return 0;
     }
     if (bases_.size() <= b) bases_.resize(b + 1);
-    bases_[b] = reinterpret_cast<u8*>(p);
+    bases_[b] = reinterpret_cast<u8*>(static_cast<uintptr_t>(p));
     return b;
 }
 
@@ -209,7 +229,7 @@ Slice Client::take(u32 size, gpu::ArenaKind kind) {
         size = 1u << c;
         auto& f = p.free[c - 8];
         if (f.empty()) reclaim();
-        if (f.empty() && used_bytes_ > 256u << 20) wait(used_[used_at_].serial), reclaim();
+        if (f.empty() && used_bytes_ > kReclaimBudget) wait(used_[used_at_].serial), reclaim();
         if (!f.empty()) {
             Slice s = f.back();
             f.pop_back();
@@ -242,7 +262,7 @@ Slice Client::take(u32 size, gpu::ArenaKind kind) {
         }
         if (pass == 0) {
             reclaim();
-            if (used_bytes_ > 256u << 20) wait(used_[used_at_].serial), reclaim();
+            if (used_bytes_ > kReclaimBudget) wait(used_[used_at_].serial), reclaim();
         } else if (pass == 1) {
             u32 room = size > kArena - gpu::kArenaTail ? size : kArena - gpu::kArenaTail;
             u32 a = add_arena(kind, u64(room) + gpu::kArenaTail);

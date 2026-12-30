@@ -34,6 +34,8 @@ struct StreamOut {
 struct Key {
     u8 in[32] = {};             // vertex shader: the type of each input register: 0 float, 1 unsigned, 2 signed
     u8 out[8] = {};             // pixel shader: the same for each render target
+    u8 alpha_red = 0;           // pixel shader: the render targets (bits) whose red takes the shader's alpha
+    uint64_t alpha_uavs = 0;    // the typed UAVs (bits) of which the same is true
     bool link_all = false;      // the next stage is not the rasterizer: it reads system values as plain registers
     bool dual_source = false;   // pixel shader: o1 is the second source of target 0's blending
     u8 patch = 0;               // hull shader: control points that come in
@@ -42,7 +44,7 @@ struct Key {
     u32 so_stride[4] = {};
     u32 so_id = 0;              // which declaration that is
     bool operator==(const Key& o) const {
-        if (link_all != o.link_all || dual_source != o.dual_source || patch != o.patch || pass != o.pass || so_id != o.so_id) return false;
+        if (alpha_red != o.alpha_red || alpha_uavs != o.alpha_uavs || link_all != o.link_all || dual_source != o.dual_source || patch != o.patch || pass != o.pass || so_id != o.so_id) return false;
         for (int i = 0; i < 32; ++i) if (in[i] != o.in[i]) return false;
         for (int i = 0; i < 8; ++i) if (out[i] != o.out[i]) return false;
         return true;

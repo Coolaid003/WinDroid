@@ -9,6 +9,7 @@
 #include <cstring>
 #include <thread>
 
+#include "../../driver/common/protocol.hpp"
 #include "../calls.hpp"
 #include "../dcomp/driver.hpp"
 #include "../log.hpp"
@@ -209,6 +210,15 @@ bool read_fences_union(u32 n, u64 handles, u64 field, Work& w) {
 
 }  // namespace
 
+static ::gpu::SharedTail& tail(const Object& allocation) {
+    return *gp<::gpu::SharedTail>(allocation.memory + ::gpu::shared_tail_at(allocation.size ? allocation.size : 4096));  // as add_part() was asked for
+}
+Drawing::Drawing(std::shared_ptr<Object> allocation) : into(std::move(allocation)) { __atomic_fetch_add(&tail(*into).drawing, 1, __ATOMIC_SEQ_CST); }
+Drawing::~Drawing() {
+    __atomic_fetch_add(&tail(*into).changes, 1, __ATOMIC_SEQ_CST);  // first this: nobody may see neither
+    __atomic_fetch_sub(&tail(*into).drawing, 1, __ATOMIC_SEQ_CST);
+}
+
 void give(const std::shared_ptr<Object>& ctx, Work w) {
     PN_TRACE("    context %p: work of kind %d (value %llu) behind %zu", static_cast<void*>(ctx.get()), w.kind,
              w.values.empty() ? 0ull : static_cast<unsigned long long>(w.values[0]), ctx->work.size());
@@ -218,15 +228,17 @@ void give(const std::shared_ptr<Object>& ctx, Work w) {
     });
 }
 
-void wait_until_finished(const std::shared_ptr<Object>& ctx) {
+bool wait_until_finished(const std::shared_ptr<Object>& ctx, int most) {
     std::unique_lock lk(g_mu);
-    if (ctx->work.empty()) return;
+    if (ctx->work.empty()) return true;
     // A process that ends stops the threads that draw. Then this one does not come back either (Waiting::Park).
     Waiting w(&lk);
     for (int s = 0; !w.ending(); ++s) {
+        if (most && s == most) return false;
         if (s && s % 5 == 0) logf("[dxgk] a frame has not been drawn for %d s; its present waits", s);
-        if (g_work_done.wait_for(lk, std::chrono::seconds(1), [&] { return ctx->work.empty() || w.ending(); })) return;
+        if (g_work_done.wait_for(lk, std::chrono::seconds(1), [&] { return ctx->work.empty() || w.ending(); })) return true;
     }
+    return true;
 }
 
 void signal(const std::shared_ptr<Object>& fence, u64 v) {
@@ -367,6 +379,9 @@ NTSTATUS from_gpu(u64 p, Work::Kind kind) {
     Work w{kind, {}, {}, nullptr, nullptr};
     if (!read_fences_union(gp<u32>(p)[1], *gp<u64>(p + 8), *gp<u64>(p + 0x10), w)) return st::INVALID_PARAMETER;
     give(ctx, std::move(w));
+    // With WARP the commands that follow come to this context, behind the wait. Those of our driver go to the Vulkan process
+    // at once, so the program itself waits: after it has got a texture's mutex, until the one before is done with drawing.
+    if (kind == Work::Wait && ctx->by_gpu && !wait_until_finished(ctx, 3)) logf("[dxgk] what this program waits for has not been drawn for 3 s: it goes on");
     return st::SUCCESS;
 }
 NTSYS(NtGdiDdDDIWaitForSynchronizationObjectFromGpu) { return from_gpu(c.arg(0), Work::Wait); }

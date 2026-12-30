@@ -566,6 +566,7 @@ private:
         }
     }
 
+    bool alpha_red(u32 i) const { return stage_ == Stage::Pixel && i < 8 && key_.alpha_red >> i & 1; }
     Reg& output(u32 i) {
         Reg& r = out_[i];
         if (r.var || r.link) return r;
@@ -586,7 +587,7 @@ private:
             info_.outputs |= 1u << (i & 31);
         }
         if (stage_ == Stage::Hull) return r;
-        bool direct = r.system.empty() && t == F && !index_out_ && key_.so.empty();
+        bool direct = r.system.empty() && t == F && !index_out_ && key_.so.empty() && !alpha_red(i);
         if (direct) {
             r.var = r.link;
             r.storage = Output;
@@ -723,7 +724,8 @@ private:
                 (void)st;
                 return value = m_.op(OpLoad, m_.f32(4), {from});
             };
-            if (r.link && (r.link != r.var || out_array_)) m_.put(OpStore, {r.link, as(whole(), F, T(r.link_type), 4)});
+            if (r.link && alpha_red(i)) m_.put(OpStore, {r.link, m_.op(OpVectorShuffle, m_.f32(4), {whole(), value, 3, 3, 3, 3})});
+            else if (r.link && (r.link != r.var || out_array_)) m_.put(OpStore, {r.link, as(whole(), F, T(r.link_type), 4)});
             for (auto& s : r.system) {
                 switch (s.name) {
                 case N_POSITION: m_.put(OpStore, {builtin(BPosition, Output, m_.f32(4)), whole()}); break;
@@ -1495,7 +1497,11 @@ private:
         case STORE_UAV_TYPED: {
             Operand res = operand(), at = operand(), v = operand();
             Resource& r = resource(res);
-            m_.put(OpImageWrite, {image(r), src(at, low(coords(r.dim)), I), src(v, 0xF, r.t)});
+            const u32 slot = res.idx[0].imm;
+            const u32 where = src(at, low(coords(r.dim)), I);
+            u32 value = src(v, 0xF, r.t);
+            if (r.t == F && slot < 64 && key_.alpha_uavs >> slot & 1) value = m_.op(OpVectorShuffle, m_.f32(4), {value, value, 3, 3, 3, 3});
+            m_.put(OpImageWrite, {image(r), where, value});
             return true;
         }
         case RESINFO: {
