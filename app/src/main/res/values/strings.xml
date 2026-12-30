@@ -75,6 +75,9 @@
     <string name="verbose_log_about">Writes detailed logs (reduces performance; applies from the next start)</string>
     <string name="turn_off">Turn off</string>
     <string name="turn_off_title">Turn off Windows?</string>
+    <string name="restart">Restart</string>
+    <string name="restart_title">Restart Windows?</string>
+    <string name="restart_confirm">Save your work first. Windows will shut down and start again. This can take a while.</string>
     <string name="turn_on">Start Windows</string>
     <string name="off">Windows is off</string>
     <string name="off_hint">Your files and settings are kept.</string>

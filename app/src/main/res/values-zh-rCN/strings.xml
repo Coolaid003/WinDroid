@@ -74,6 +74,9 @@
     <string name="verbose_log_about">输出详细日志（会降低性能，下次启动时生效）</string>
     <string name="turn_off">关机</string>
     <string name="turn_off_title">关闭 Windows？</string>
+    <string name="restart">重启</string>
+    <string name="restart_title">重启 Windows？</string>
+    <string name="restart_confirm">请先保存工作。Windows 将关机后重新启动，这可能需要一点时间。</string>
     <string name="turn_on">启动 Windows</string>
     <string name="off">Windows 已关机</string>
     <string name="off_hint">文件和设置都已保存。</string>

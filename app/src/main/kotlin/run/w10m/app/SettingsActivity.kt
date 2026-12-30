@@ -67,6 +67,7 @@ class SettingsActivity : Activity() {
     // System
     private lateinit var systemBusy: Bar
     private lateinit var systemState: TextView
+    private lateinit var restart: Button
     private lateinit var power: Button
     private lateinit var pin: Button
     private lateinit var pinHint: TextView
@@ -337,6 +338,7 @@ class SettingsActivity : Activity() {
     private fun systemPage(): View {
         systemBusy = Bar(this, look)
         systemState = look.text()
+        restart = look.button(R.string.restart) { askPower(restart = true) }
         power = look.button()
         refreshValue = look.text(13f, look.soft)
         aotSummary = look.text(13f, look.soft)
@@ -344,6 +346,7 @@ class SettingsActivity : Activity() {
         return page(Page.SYSTEM, systemBusy) {
             heading(R.string.channel, first = true)
             addView(systemState, look.full(12))
+            addView(restart, look.own(14))
             addView(power, look.own(14))
             pin = look.button()
             pinHint = look.text(13f, look.soft)
@@ -565,6 +568,7 @@ class SettingsActivity : Activity() {
         tell(Page.SYSTEM, says)
         showPinning()
         val off = s == Session.State.Off || s == Session.State.Limited || s is Session.State.Failed || s is Session.State.Choose
+        restart.showIf(s == Session.State.Running && !session.settingUp)
         power.showIf(s == Session.State.Running || off && !w.lacksPack())
         if (off) {
             power.setText(R.string.turn_on)
@@ -575,7 +579,7 @@ class SettingsActivity : Activity() {
             }
         } else {
             power.setText(R.string.turn_off)
-            power.setOnClickListener { askTurnOff() }
+            power.setOnClickListener { askPower(restart = false) }
         }
         graphics.showIf(w.gpuDriver())
         updateRefreshLabel()
@@ -721,9 +725,20 @@ class SettingsActivity : Activity() {
     /** What it means to stop Windows now. */
     private fun warning() = getString(if (session.settingUp) R.string.image_ask_setting_up else R.string.image_ask_running)
 
-    private fun askTurnOff() = Ask(
-        this, getString(R.string.turn_off_title), getString(if (session.settingUp) R.string.image_ask_setting_up else R.string.settings_turn_off_confirm), R.string.turn_off,
-    ) { session.turnOff() }.show()
+    private fun askPower(restart: Boolean) {
+        val current = session.link ?: return
+        val message = when {
+            restart -> R.string.restart_confirm
+            session.settingUp -> R.string.image_ask_setting_up
+            else -> R.string.settings_turn_off_confirm
+        }
+        Ask(
+            this, getString(if (restart) R.string.restart_title else R.string.turn_off_title),
+            getString(message), if (restart) R.string.restart else R.string.turn_off,
+        ) {
+            if (session.confirmPower(current, restart)) openWindows()
+        }.show()
+    }
 
     private fun askDownload() {
         val w = session.windows
