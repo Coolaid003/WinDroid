@@ -217,6 +217,11 @@ struct Radio : Opened {
     bool android_on = true;                          // as Android had it last
     u64 opened = win32k::now_ms();
 
+    // Windows has it on although Android has it off: as WlanSvc starts, which sets the switch as it was in the last session, or
+    // for as long as the user who has turned it on is in Android's panel.
+    bool unlike = false, asked = false;
+    u32 asked_back = 0;  // Air's, as it was
+
     // Windows has asked for a network that Android is not in. The user chooses it in Android, in the panel that the app
     // opens, and it is not known which one they take there. This is open until Android is in another network than `from`,
     // or until the time is over: soon after the user has come back, but later if Android is between two networks then.
@@ -287,10 +292,14 @@ struct Radio : Opened {
     // What changed in the air since the last look.
     void look() {
         const u32 now = news();
-        if (now == seen && !joining) return;
+        if (now == seen && !joining && !unlike) return;
         seen = now;
         const Around a = around();
-        if (a.on != android_on) turn_all(android_on = a.on);
+        if (a.on != android_on) turn_all(android_on = a.on), unlike = false;
+        if (unlike && (!asked || asked_back != air().back)) {
+            unlike = false;
+            if (!a.on) turn_all(false);
+        }
         if (joining) return still_joining(a);
         if (joined.empty()) return;
         const Network* n = a.here();
@@ -657,6 +666,8 @@ NTSTATUS wifi_ioctl(Call& c, const std::shared_ptr<File>& f, u32 code, u64 in, u
             const bool to = value != 0;
             const bool wish = r.on[r.phy] != to && around().on != to && (front || win32k::now_ms() - r.opened > kStarted);
             r.turn(r.phy, to);
+            if (!to) r.unlike = false;
+            else if (!around().on) r.asked = wish || (r.unlike && r.asked), r.unlike = true, r.asked_back = air().back;
             tell_soon();
             lk.unlock();
             if (wish) show_android("the switch in Windows");

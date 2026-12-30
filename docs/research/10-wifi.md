@@ -248,6 +248,8 @@ panel "Internet" would not do: it belongs to the status bar, so the app would no
   network" below). Only when WlanSvc really joins is the adapter disconnected for about 0.4 seconds.
 - The panel is opened only when Settings is in front. What Windows does by itself (restoring the switch at startup, for example)
   does not count.
+- With Wi-Fi off in Android, the switch in Windows does not stay on: WlanSvc's own "on" at startup is taken back at once, and the
+  user's when they come back from the panel without having turned it on.
 - It is opened at most three times a minute; the count starts again when Android changes networks or turns Wi-Fi on or off. The
   fourth time is treated as "the panel was not opened", and this attempt ends as a failure.
 - Gaps that are still open: after the user has left Settings, the program can still have the panel opened until the moment the

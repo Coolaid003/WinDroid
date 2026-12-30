@@ -160,6 +160,18 @@ void start(void) {
     now(0x12C1D4, off, sizeof off);  // the switch: there is no list for it either
     say("the switch, too often\n");
     news();
+    // Turned on by the user while it is off in Android: on as long as they are in Android's panel, and off again if they have
+    // not turned it on there.
+    line("N none 0 0 - 7\nW 0\n");
+    news();
+    u32 on[2] = {1, 1};
+    now(0x12C1D4, on, sizeof on);
+    say("the switch, with Wi-Fi off in Android\n");
+    news();
+    line("W back\n");
+    news();
+    line("W 1 1 1 -58 5180 " HEIM " 0 0 -70 2412 " CAFE "\nN wifi 0 1 wlan0 8\n");
+    news();
     // WlanSvc hangs, or is ended, just when it joins: programs are not offline for long.
     ask_for_heim();
     say("joined, and nobody asks for the news: the network: %s", network());
