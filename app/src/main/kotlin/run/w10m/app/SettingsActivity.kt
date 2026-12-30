@@ -2,7 +2,9 @@ package run.w10m.app
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.AlertDialog
+import android.app.admin.DevicePolicyManager
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -66,6 +68,8 @@ class SettingsActivity : Activity() {
     private lateinit var systemBusy: Bar
     private lateinit var systemState: TextView
     private lateinit var power: Button
+    private lateinit var pin: Button
+    private lateinit var pinHint: TextView
     private lateinit var graphics: View
     private lateinit var refreshValue: TextView
     private lateinit var aotSummary: TextView
@@ -194,6 +198,7 @@ class SettingsActivity : Activity() {
     }
 
     private fun opened() {
+        if (page == Page.SYSTEM) showPinning()
         main.removeCallbacks(refreshLog)
         if (page == Page.LOGS) {
             chooseLog()
@@ -285,6 +290,46 @@ class SettingsActivity : Activity() {
         }), LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
     }
 
+    // The launcher shortcut has its own task. Only the gear opens Settings on top of Windows.
+    private fun canPin() = !isTaskRoot && intent.getBooleanExtra(FROM_WINDOWS, false) &&
+        session.state == Session.State.Running && !isInMultiWindowMode &&
+        !getSystemService(DevicePolicyManager::class.java).isLockTaskPermitted(packageName)
+
+    private fun showPinning() {
+        val mode = getSystemService(ActivityManager::class.java).lockTaskModeState
+        val pinned = mode == ActivityManager.LOCK_TASK_MODE_PINNED
+        // Unpin stays available even if Windows shuts down. Never offer to leave a managed kiosk.
+        val visible = pinned || mode == ActivityManager.LOCK_TASK_MODE_NONE && canPin()
+        pin.showIf(visible)
+        pinHint.showIf(visible)
+        pin.setText(if (pinned) R.string.unpin_screen else R.string.pin_screen)
+        pinHint.setText(if (pinned) R.string.pinned_hint else R.string.pin_hint)
+        pin.setOnClickListener { changePinning(mode) }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // The user may have unpinned via a system gesture.
+        if (hasFocus && ::pin.isInitialized) showPinning()
+    }
+
+    private fun changePinning(mode: Int) {
+        // Never do the reverse of what the button said if Android changed state in the meantime.
+        if (mode != getSystemService(ActivityManager::class.java).lockTaskModeState) return showPinning()
+        try {
+            when (mode) {
+                ActivityManager.LOCK_TASK_MODE_PINNED -> stopLockTask()
+                ActivityManager.LOCK_TASK_MODE_NONE -> if (canPin()) startLockTask() else return showPinning()
+                else -> return
+            }
+            // Android pins the task, not this page. The system prompt does not necessarily take
+            // focus or return a result. Go back to Windows and read the actual state next time.
+            finish()
+        } catch (_: RuntimeException) {
+            Toast.makeText(this, R.string.pinning_unavailable, Toast.LENGTH_LONG).show()
+        }
+    }
+
     private fun systemPage(): View {
         systemBusy = Bar(this, look)
         systemState = look.text()
@@ -296,6 +341,10 @@ class SettingsActivity : Activity() {
             heading(R.string.channel, first = true)
             addView(systemState, look.full(12))
             addView(power, look.own(14))
+            pin = look.button()
+            pinHint = look.text(13f, look.soft)
+            addView(pin, look.own(14))
+            addView(pinHint, look.full(6))
             graphics = look.column().apply {
                 heading(R.string.settings_graphics)
                 toggle(R.string.gpu, R.string.gpu_about, session.windows.gpu) { session.windows.gpu = it }
@@ -509,6 +558,7 @@ class SettingsActivity : Activity() {
         systemState.text = says
         systemBusy.showIf(s == Session.State.Starting || s == Session.State.Closing || s is Session.State.Unpacking)
         tell(Page.SYSTEM, says)
+        showPinning()
         val off = s == Session.State.Off || s == Session.State.Limited || s is Session.State.Failed || s is Session.State.Choose
         power.showIf(s == Session.State.Running || off && !w.lacksPack())
         if (off) {
