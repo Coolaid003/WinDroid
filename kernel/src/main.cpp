@@ -22,6 +22,7 @@
 #include "spawn.hpp"
 #include "vm.hpp"
 #include "win32k/session.hpp"
+#include "wow/aot.hpp"
 
 using namespace pn;
 
@@ -71,6 +72,7 @@ int main(int argc, char** argv) {
     int console = -1;  // -1: when a std handle is a terminal
     bool child = false, as_system = false, host_drive = false;
     std::string session_socket;
+    std::string aot_target;
     std::vector<std::string> kernel_args;  // what every child kernel is started with
     for (; i < argc; ++i) {
         std::string a = argv[i];
@@ -89,6 +91,7 @@ int main(int argc, char** argv) {
             if (!add_drive(argv[++i])) usage();
         } else if (a == "--cwd" && i + 1 < argc) g_config.cwd = widen(argv[++i]);
         else if (a == "--session" && i + 1 < argc) session_socket = argv[++i];
+        else if (a == "--aot" && i + 1 < argc) aot_target = argv[++i];
         else if (a == "--acp" && i + 1 < argc) acp = std::strtoul(argv[++i], nullptr, 10);
         else if (a == "--log" && i + 1 < argc) log_open(argv[++i]);
         else if (a == "--system") as_system = true;
@@ -109,7 +112,7 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "pocketnt: --child without a parent\n");
             return 2;
         }
-    } else if (i >= argc && session_socket.empty()) {
+    } else if (i >= argc && session_socket.empty() && aot_target.empty()) {
         usage();
     }
     if (child || as_system) {
@@ -133,6 +136,9 @@ int main(int argc, char** argv) {
         char buf[4096];
         if (realpath(root.c_str(), buf)) root = buf;
     }
+    if (!aot_target.empty()) {
+        return wow::aot_precompile_cli(root, aot_target);
+    }
     if (!child) {
         // The root goes to children as an absolute path.
         for (size_t k = 0; k + 1 < kernel_args.size(); ++k)
@@ -150,6 +156,7 @@ int main(int argc, char** argv) {
     spawn_init(kernel_args);
     fs_init(root, host_drive);
     images_init(root, !child);
+    wow::aot_init(root);
     if (console != 0) {
         if (spec.child) {
             ConsoleState cs = spec.console_state();
