@@ -14,9 +14,6 @@
 #include <cstring>
 #include <mutex>
 #include <thread>
-#ifdef __aarch64__
-#include <arm_neon.h>
-#endif
 
 #include "../boot.hpp"
 #include "../log.hpp"
@@ -43,18 +40,12 @@ u32* frame_buffer() {
     return reinterpret_cast<u32*>(at + kFrameHeader);
 }
 
-// The refreshes of the display are counted by the performance counter: rate a second, number n at time_of(n).
+// The refreshes of the display are counted by the performance counter: so many a second as g_config.refresh_rate says,
+// number n at time_of(n). (The products have room for 244 years at 240 Hz.)
 constexpr u64 kSecond = 10'000'000;
-u64 display_rate() { return g_config.refresh_rate ? g_config.refresh_rate : 60; }
-u64 refresh_count(u64 t) {
-    const u64 rate = display_rate();
-    return (t / kSecond) * rate + (t % kSecond) * rate / kSecond;
-}
+u64 refresh_count(u64 t) { return t * g_config.refresh_rate / kSecond; }
 u32 refresh_at(u64 t) { return static_cast<u32>(refresh_count(t)); }
-u64 time_of(u64 n) {
-    const u64 rate = display_rate();
-    return (n / rate) * kSecond + ((n % rate) * kSecond + rate - 1) / rate;
-}
+u64 time_of(u64 n) { return (n * kSecond + g_config.refresh_rate - 1) / g_config.refresh_rate; }
 
 // The vertical blank as an event of this process. The window manager says with SetSyncRefreshCountWaitTarget for which
 // refresh it waits, and is woken at that one. Until it does so for the first time there is an event for each.
@@ -174,27 +165,16 @@ bool flip(const u8* pixels, u32 pitch, i32 w, i32 h, const std::vector<Rect>& pa
         if (r.empty()) continue;
         all = unite(all, r);
         changed += u64(r.right - r.left) * u64(r.bottom - r.top);
-        if (!rgba && r.left == 0 && r.right == w && pitch == u32(w) * 4) {
-            std::memcpy(to + size_t(r.top) * size_t(w), pixels + u64(r.top) * pitch, size_t(r.bottom - r.top) * size_t(pitch));
+        if (!rgba && r.width() == w && pitch == u32(w) * 4) {  // in one piece: half the time of row by row (docs/research/07-graphics.md, 4)
+            std::memcpy(to + size_t(r.top) * size_t(w), pixels + u64(r.top) * pitch, size_t(r.height()) * pitch);
             continue;
         }
         for (i32 y = r.top; y < r.bottom; ++y) {
             const u32* in = reinterpret_cast<const u32*>(pixels + u64(y) * pitch);
             u32* out = to + size_t(y) * size_t(w);
-            if (!rgba) {
-                std::memcpy(out + r.left, in + r.left, size_t(r.right - r.left) * 4);
-            } else {
-                i32 x = r.left;
-#ifdef __aarch64__
-                static constexpr u8 kSwapIdx[16] = {2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15};
-                const uint8x16_t idx = vld1q_u8(kSwapIdx);
-                for (; x + 4 <= r.right; x += 4) {
-                    uint8x16_t v = vld1q_u8(reinterpret_cast<const u8*>(in + x));
-                    vst1q_u8(reinterpret_cast<u8*>(out + x), vqtbl1q_u8(v, idx));
-                }
-#endif
-                for (; x < r.right; ++x) out[x] = (in[x] & 0xFF00FF00) | (in[x] >> 16 & 0xFF) | (in[x] & 0xFF) << 16;
-            }
+            if (!rgba) std::copy(in + r.left, in + r.right, out + r.left);
+            else
+                for (i32 x = r.left; x < r.right; ++x) out[x] = (in[x] & 0xFF00FF00) | (in[x] >> 16 & 0xFF) | (in[x] & 0xFF) << 16;
         }
     }
     {
@@ -242,6 +222,19 @@ NTSYS(NtGdiDdDDIWaitForVerticalBlankEvent) {
     if (!p || !is_adapter(*gp<u32>(p))) return st::INVALID_PARAMETER;
     const u64 now = interrupt_time_100ns();
     std::this_thread::sleep_for(std::chrono::nanoseconds((time_of(refresh_count(now) + 1) - now) * 100));
+    return st::SUCCESS;
+}
+// D3DKMT_GETSCANLINE {hAdapter, source, in the vertical blank:8 @8 out, line@0xC out}: Direct3D 9 asks until the picture is
+// where it wants to present. There is no such beam: the display's clock tells. The blank, the first part of a refresh, is
+// when the event above comes.
+NTSYS(NtGdiDdDDIGetScanLine) {
+    const u64 p = c.arg(0);
+    if (!p || !is_adapter(*gp<u32>(p))) return st::INVALID_PARAMETER;
+    const u64 now = interrupt_time_100ns(), n = refresh_count(now), begun = time_of(n);
+    const u64 height = u64(screen_h()), blank = height / 24 + 1;
+    const u64 line = (now - begun) * (height + blank) / (time_of(n + 1) - begun);
+    *gp<u8>(p + 8) = line < blank;
+    *gp<u32>(p + 0xC) = static_cast<u32>(line < blank ? 0 : line - blank);
     return st::SUCCESS;
 }
 // D3DKMT_SETSYNCREFRESHCOUNTWAITTARGET {hAdapter, hDevice, source, refresh}
@@ -309,7 +302,7 @@ NTSYS(NtGdiDdDDIGetDisplayModeList) {
         return st::BUFFER_TOO_SMALL;
     }
     u32* m = gp<u32>(list);
-    const u32 rate = static_cast<u32>(display_rate());
+    const u32 rate = g_config.refresh_rate;
     const u32 mode[11] = {u32(screen_w()), u32(screen_h()), kA8R8G8B8, rate, rate, 1, kProgressive, kIdentity, 0,
                           kValidatedAgainstMonitor, 0};
     std::copy(mode, mode + 11, m);
