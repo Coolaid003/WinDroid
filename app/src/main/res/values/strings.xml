@@ -321,4 +321,17 @@
     <string name="installer_unknown_package">Unsupported file type. Choose an .appx, .appxbundle, .msix, .msixbundle, .xap, .cer, or .zip file.</string>
     <string name="installer_dep_badge">Dependency</string>
     <string name="installer_cert_badge">Certificate</string>
+
+    <!-- Display Resolution & Cutout -->
+    <string name="settings_display">Display</string>
+    <string name="display_resolution_default">Next start: %1$d × %2$d (default 16:9)</string>
+    <string name="display_resolution_native">Next start: %1$d × %2$d (native)</string>
+    <string name="native_resolution">Use native device resolution</string>
+    <string name="native_resolution_about">Experimental. Windows 10 Mobile was designed for 16:9 (1440×2560); native aspect ratios may cause Start screen or Shell scaling and layout quirks. Applies from the next start.</string>
+    <string name="extend_cutout">Extend into status bar &amp; camera cutout</string>
+    <string name="extend_cutout_about">When off (default), Windows stays below the status bar and camera cutout and native resolution uses the usable height. When on, Windows draws edge-to-edge using the full screen height.</string>
+    <string name="display_restart_title">Restart Windows?</string>
+    <string name="display_restart_message">The new resolution applies on the next start of Windows. Restart now?</string>
+    <string name="display_restart_now">Restart now</string>
+    <string name="display_restart_later">Later</string>
 </resources>
