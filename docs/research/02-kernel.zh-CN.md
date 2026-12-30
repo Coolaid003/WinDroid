@@ -354,14 +354,28 @@ Windows 自己知道谁在等：资源管理器对它们用 `UiFrozenDNK`、`UiP
 
 win32k 的前台窗口在手机外壳里用不上，不能拿来判断。
 
-**挂起的应用最多留几个（`POCKETNT_SUSPENDED=n`）**。不限进程数时，Windows 把打开过的每个应用都挂起留着，内存小的手机上 Android 会因此结束整个 App。设了它，宿主每秒看一次：挂起满 1 秒的应用多于 n 个，就结束挂起最久的，直到剩 n 个。
-选谁、怎么结束、哪些例外，都和上面的预算是同一段代码；它从不拒绝启动，和 `POCKETNT_PROCESSES` 互不影响。不设或 0：全部留着。
+**手机内存不足时**（不设 `POCKETNT_SUSPENDED` 或设为 0；App 传的就是 0）。不限进程数时，Windows 把打开过的每个应用都挂起留着，内存小的手机上 Android 会因此结束整个 App。所以宿主每秒看一次 `/proc/meminfo`。两种情况算内存不足：
+
+- `MemAvailable` 不到手机内存的十分之一（这条线最低 512 MB，最高 1.5 GB）；
+- 交换区剩余不到五分之一，而且 `MemAvailable` 不到手机内存的三分之一。
+
+这时结束挂起最久的应用。下一个最早在 3 秒以后，要等没有进程正在结束，而且内存仍然不够：应用占的内存在它结束后过一会儿才空出来。
+
+- 选谁、怎么结束、哪些例外，都和上面的预算是同一段代码。所以这些会留下：刚才在前台的应用；在后台播放的，因为 Windows 不挂起它；挂起不到 1 秒的。它从不拒绝启动，和 `POCKETNT_PROCESSES` 互不影响。
+- 别的 Android 应用也会让 `MemAvailable` 下降。这时我们挂起的应用就像 Android 自己的缓存进程一样结束，每 3 秒一个；留下的是 Windows 本身、前台的应用和它之前的那一个。
+- App 可以读 `/proc/meminfo`：SELinux 允许每个应用读（`allow appdomain proc_meminfo:file r_file_perms`）【读了 AOSP 12、14、16 的策略】。读不到时什么也不结束。
+- **为什么要看交换区**【实测；Android 16、6 GB 内存、3 GB zram 的虚拟机，打开了 14 个应用，另有一个程序在占内存】：交换区只剩十分之一时，仍有 900 到 1800 MB“可用”，其中大部分是文件，用到时得重新读；第一条线在这里是 598 MB。到了这十分之一，Android 的回收（lmkd）就不再只结束缓存的应用。内存占得很快时，它结束了正在前台的 App 本身（“min watermark is breached and swap is low”），整个 Windows 也跟着没了，而这时一个挂起的应用都还没有结束。
+- 有了第二条线，每秒占 64 MB 时【实测，同一台机器】：交换区剩 18% 时结束了“设置”，3 秒后结束了计算器，之后剩 23%，没有再结束别的。应用占的内存在它结束后约一秒空出来。
+- 这几条线只是按这一台机器定的。真机的交换区常常更满，在那里会怎样还没有测过。内存在一两秒内用完时，不管线定在哪里，每 3 秒一个都太慢。
+- 日志：`[process] MEMORY: ended <名字> (suspended for n s), a of t MB were available, f of s MB of swap`。
+
+**最多留几个（`POCKETNT_SUSPENDED=n`）**，代替上面的做法。挂起满 1 秒的应用多于 n 个，就结束挂起最久的，直到剩 n 个。App 现在不再设它（0.7.9 之前：4 GB 为 3，6 GB 为 5，8 GB 以上为 8）。
 按作业计数：Cortana 占两个（SearchUI.exe 和 RemindersServer.exe 各是一个挂起的作业），所以上限是 3 时，它开着就只剩一个别的应用【实测】。
 后台任务的宿主 backgroundTaskHost.exe 不算在内：它小（约 26 MB），PSM 在 90 到 150 秒后自己结束它；算进去就会为它结束一个真正的应用。
-日志：`[process] SUSPENDED: ended <名字> (suspended for n s), m kept`。App 按手机的内存设置（4 GB 为 3，6 GB 为 5，8 GB 以上为 8）。
+日志：`[process] SUSPENDED: ended <名字> (suspended for n s), m kept`。
 
 **为什么不让 PSM 自己做**【静态】：PsmServiceExtHost 的内存监视器（RmpMemoryMonitor…）只看内存的数量，由分区信息（NtManagePartition 0 类）和一个事件 HighCommitCondition 得来（NtManagePartition 5 类给它三个，它关掉另外两个）；它按优先级和占用选应用，不按最后使用的时间，还有一条重启手机的路。注册表里唯一的个数 `MaxResidentCCTApplications` 读进来以后没有找到使用它的地方。要它按进程数行动，就得给它假的内存数字。
-内存真的不足时，这条路反而合适：把手机的 MemAvailable 如实变成那些事件，由 Windows 自己选。还没有做：内核现在建立这些事件，但从不触发。
+内存真的不足时，这才是 Windows 自己的路：把手机的 MemAvailable 如实变成那些事件，由 Windows 自己选。还没有做：现在由内核自己选（见上），它建立这些事件，但从不触发。
 那条“重启手机”的路（RmpMemoryMonitorRebootIfAble）其实不重启手机，它让自己所在的关键进程 svchost -k DcomLaunch 以 fastfail 结束，会话因此重新开始。走到那里要几个条件同时成立：提交量到了“危急”一级；**已经没有任何应用可以结束**；分区的 CustomizationFlags 第 0 位是 1（我们的注册表里是 0x2F，成立）；注册表 `HKLM\System\ResourceManager\RebootOnLowCommit` 不是 0（没有这个值也算成立，我们没有）；最多再等 5 秒后提交量仍不低于上限的 89%。微软自己的开关就是把 `RebootOnLowCommit` 写成 0。
 
 **没有人用了却还在的辅助进程**【实测，不限个数的 20 分钟会话；预算 26 的会话】。没有找到一个是被我们的内核留住的（没有不归还的引用，也没有不响的定时器）：
@@ -393,7 +407,7 @@ win32k 的前台窗口在手机外壳里用不上，不能拿来判断。
 原因：程序送出一帧时，win32kbase 先为窗口管理器打开一个合成表面的句柄，写进令牌；谁取走令牌谁关句柄。令牌要等这一帧画完才进队列，程序在这之间被冻结、结束（几乎每次都是），令牌没了，句柄留在 dwm.exe 里，表面和两张画面也就留着。
 现在内核记下“已经给了、令牌还没进队列”的句柄（`early_handles`），程序死后由 dwm.exe 自己关掉（`dcomp/graphics.cpp`）。再测：每次结束后都只剩开始屏幕的三张画面，dwm.exe 60 → 62 MB。查找用 `POCKETNT_TEXTURESTATS=1`。没有覆盖的情况：程序还活着、只是丢掉设备时，那个表面留到程序结束。
 
-测试 `budget`：结束的顺序、有两个进程的作业、有后台任务的、刚恢复的、多出的、最后一个位置、拒绝、拒绝后引用已归还，替身被结束，挂起的应用只留两个；任务先被拒绝，别的启动等到有位置为止，空闲的辅助进程被结束。
+测试 `budget`：结束的顺序、有两个进程的作业、有后台任务的、刚恢复的、多出的、最后一个位置、拒绝、拒绝后引用已归还，替身被结束，挂起的应用只留两个；内存不足（用假的数字）：何时开始、间隔、何时停止、谁留下；任务先被拒绝，别的启动等到有位置为止，空闲的辅助进程被结束。
 
 被信号结束的进程自己写不了日志，由宿主（或 zygote）回收时写一行 `ended by signal N without a word`；内核自己的线程不再屏蔽表示出错的信号，所以它们出错时也有 `[crash]` 一行。它在 Windows 里的退出码固定为 C0000005，这个数字不说明真实原因。
 
@@ -675,7 +689,8 @@ ends（反复结束忙碌的进程、线程、作业）、leave（程序正常�
 | `POCKETNT_CHECKCALLS=1` | 每次系统调用前后比较：保留寄存器，以及往上八层调用者存在栈上的寄存器有没有被内核写坏（`src/callcheck.cpp`，见 04-arm32.md）；很慢 |
 | `POCKETNT_JOURNAL_LIMIT=字节数` | 只用于测试 `full`：注册表日志到这个长度就当作磁盘已满 |
 | `POCKETNT_SOUND=文件` | 只用于测试：会话的宿主按扬声器的速度取走播放的声音，写进这个文件（16 位、立体声、48000 Hz，没有文件头）。没有这个开关也没有 App 时，插件自己按时钟取走，没有人听到，程序照常播放 |
-| `POCKETNT_SUSPENDED=个数` | 不是调试用的，由 App 设置：第 5 节，最多留几个挂起的应用，不设或 0 为全部留着 |
+| `POCKETNT_SUSPENDED=个数` | 不是调试用的，由 App 设置：第 5 节，最多留几个挂起的应用，不设或 0 为全部留着，直到手机内存不足 |
+| `POCKETNT_MEMINFO=文件` | 只供测试 `budget` 使用：读这个文件，不读 `/proc/meminfo` |
 | `POCKETNT_PROCESSES=个数`、`POCKETNT_CANARY=PID,PID` | 不是调试用的，由 App 设置：第 5 节的进程预算，默认 28，0 为不限；App 先启动、留给 Android 先结束的进程 |
 | `POCKETNT_SIGNED=文件` | 换一份受保护进程的名单，见 01-image.md |
 | `POCKETNT_SCREEN`、`_SCREEN_SIZE`、`_INPUT`、`_GPU`、`_WATCH`、`_APISET` | 图形用的：截图、尺寸、输入文件、显卡、像素跟踪、API set 重定向 |
@@ -1273,7 +1288,7 @@ lsass 的一个线程每次 NtReplyWaitReceivePort 都立即得到 C0000037，�
 
 ### 它是什么
 
-一个 768 MB 的 memfd，每个进程映射在同一个固定地址 0x3000000000，可读可写（`win32k/session.cpp`）。里面用指针互相引用，指针在所有进程里都有效。`VirtualQuery` 对它的回答是 PAGE_READWRITE，测试程序把读到的值原样写了回去【实测】。首次启动结束时用了 108 MB，其中 80 MB 以上是图形和窗口的【推断：在 15 到 30 秒 dwm 启动时从 24 MB 增加到 107 MB】。
+一个 1.5 GB 的 memfd，每个进程映射在同一个固定地址 0x3000000000，可读可写（`win32k/session.cpp`）。只有用到的部分才占内存：启动后 64 MB，和以前 768 MB 时一样；打开 14 个应用、由 WARP 绘制时 145 到 198 MB【实测】。加大是因为挂起的应用现在一直留到内存不足，而它们窗口的纹理就在这里：用 GPU 驱动时一个窗口有三张，共 42 MB，大约 15 个打开的应用就会用完 768 MB【推断；没有试过，虚拟机的 GPU 画不了这些应用】。里面用指针互相引用，指针在所有进程里都有效。`VirtualQuery` 对它的回答是 PAGE_READWRITE，测试程序把读到的值原样写了回去【实测】。首次启动结束时用了 108 MB，其中 80 MB 以上是图形和窗口的【推断：在 15 到 30 秒 dwm 启动时从 24 MB 增加到 107 MB】。
 
 user32 只需要读其中一部分：句柄表、窗口、菜单、服务器信息（Windows 里桌面堆对用户态也是只读的）。32 位程序已经是这样：`wow::shared_view` 另做一份只读的映射，指针减去一个差值。
 
