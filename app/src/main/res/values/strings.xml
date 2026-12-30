@@ -104,6 +104,8 @@
     <string name="limit_despite_how">Windows then keeps its processes few by itself: apps in the background are closed sooner, and with many apps open some may not start.</string>
     <string name="camera_blocked">The camera is not allowed</string>
     <string name="camera_blocked_how">Android no longer asks for the camera, because it was refused twice. To use the camera in Windows, allow it on the next page under Permissions, then come back and try again.</string>
+    <string name="microphone_blocked">The microphone is not allowed</string>
+    <string name="microphone_blocked_how">Android no longer asks for the microphone, because it was refused twice. Videos and recordings made in Windows are silent. To record sound, allow the microphone on the next page under Permissions, then come back and try again.</string>
     <string name="camera_blocked_open">Open settings</string>
     <string name="wifi_title">Names of Wi-Fi networks</string>
     <string name="wifi_why">Android gives them only to apps that may know the precise location. With it Windows shows your network’s name and those around. This app uses the permission for nothing else and does not pass on the networks’ addresses.\n\nWithout it Windows is connected all the same; the network is just called “Wi-Fi”.</string>

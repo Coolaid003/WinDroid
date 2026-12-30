@@ -212,7 +212,7 @@ SAM、SECURITY 和引导密钥始终保留旧的。规则和测试见 `research/
 App 没有申请存储权限，所以经它碰不到用户的照片和其他应用的数据。改为默认没有 Z:，只有开发用的开关才打开；任何 NT 路径（卷名、`..`、程序自建的符号链接）都不得走出给定的盘，并有测试。
 **声音（后来已实现，见 02 第 26 节；以下是当时的方案）**：到 0.5 版为止任何程序都没有声音。微软的音频部件（MMDevAPI、AudioSes、AudioSrv、AudioEndpointBuilder、PhoneAudioSvc、audiodg）全部原样保留，不用 PocketNT 的 `pntaudio.dll` 替换。
 最底层用 Windows 自己的机制：我们写一个“音频端点插件”，由 audiodg 加载，把混好的声音经共享内存交给 App，App 用 AAudio 播放；独立的 `pntsound` 进程取消。
-内核的即插即用部分（`nt/pnp.cpp`）要能报告这个设备，目前一律回答“没有设备”。只做输出：没有录音设备，App 不申请麦克风权限。`EnableProtectedAudioDG` 保持镜像原样（未设置）；要求受保护音频通道的程序得到 Windows 自己的拒绝。
+内核的即插即用部分（`nt/pnp.cpp`）要能报告这个设备，目前一律回答“没有设备”。起初只做输出；录音从 0.7.10 开始有（02 第 26 节）。`EnableProtectedAudioDG` 保持镜像原样（未设置）；要求受保护音频通道的程序得到 Windows 自己的拒绝。
 音量键在 Windows 画面在前时交给 Windows。Android 对所有应用合计只允许 32 个子进程，声音不得抬高首次开机的峰值 28。
 未验证的风险：audiodg 是否接受插件只从代码读出；插件被拒时改在内核里模拟声卡驱动，须另行决定。
 **文件进出**（`SharedFiles.kt`，随 0.6 版）：App 把 `C:\Data\Users\Public`（文档、下载、音乐等）作为一个位置放进手机自带的“文件”应用，双向可拷；首次开机完成前不出现。

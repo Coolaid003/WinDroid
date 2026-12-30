@@ -9,7 +9,8 @@
 //                     i <x> <y> <width> <height>             where the caret is; zeros: none
 //                     n <count>                              visible top-level windows
 //                     p <text>                               the clipboard's text (\n, \\ escaped)
-//                     a 1                                    a program records: the microphone is needed
+//                     a <1|0>                                Windows plays, or no longer; a +: the user wants it louder
+//                     R <1|0>                                a program records, or no longer: the microphone is needed
 //                     s <verb> <path or address>             Android is to open or share a file
 //                     t <light> <accent>                     Windows' colours: 1 or 0, and 0xRRGGBB as a number
 //                     V <strength>                           the phone is to vibrate, until V 0 (nt/haptics.hpp)
@@ -57,6 +58,7 @@
 #include "../nt/camera.hpp"
 #include "../nt/devices.hpp"
 #include "../nt/haptics.hpp"
+#include "../nt/microphone.hpp"
 #include "../nt/sound.hpp"
 #include "../nt/trace.hpp"
 #include "../nt/wifi.hpp"
@@ -140,6 +142,7 @@ struct Client {
     u64 colors = 0;          // as it was told
     MotorTold motor;
     int sound = -1;          // whether something plays, as it was told; -1: it does not have the memory for sound yet
+    int microphone = -1;     // whether something records, in the same way
     std::atomic<int> louder = 0;  // presses of "volume up" that Windows can do nothing with
     // Only the composing thread uses these.
     int memory = -1;
@@ -463,6 +466,17 @@ void tell_sound(Client& c) {
     c.sound = plays;
 }
 
+// "R 1" when a program begins to record, "R 0" when none does any more. Nothing is said before the first one, with which comes
+// the memory (driver/common/microphone.hpp).
+void tell_microphone(Client& c) {
+    const int records = microphone_records();
+    if (c.microphone == records || (c.microphone < 0 && !records)) return;
+    const std::string line = numbers('R', {records});
+    if (c.microphone < 0) send_memory(c, kMicrophoneFd, line);
+    else say(c, line);
+    c.microphone = records;
+}
+
 // What the app has to do about its cameras (nt/camera.hpp). With the first pictures wanted comes the memory for them.
 void tell_camera(Client& c) {
     std::string line;
@@ -594,6 +608,7 @@ bool signalled(const char16_t* event) {
             for (auto& c : all) {
                 if (!c->known) continue;
                 if (!c->view && !c->fresh) tell_sound(*c);
+                if (!c->view && !c->fresh) tell_microphone(*c);
                 if (!c->view && !c->fresh) tell_camera(*c);
                 if (!c->view && !c->fresh) tell_colors(*c);
                 if (!c->view && !c->fresh) tell_motor(*c);
@@ -1002,6 +1017,7 @@ void host_main(int liveness, int liveness_write, int w, int h, const std::string
     wifi_host_init();
     devices::host_init();
     sound_host_init();
+    microphone_host_init();
     haptics_host_init();
     watch_deaths();
     g_w = w;

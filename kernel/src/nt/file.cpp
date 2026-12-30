@@ -43,6 +43,7 @@
 #include "protection.hpp"
 #include "security.hpp"
 #include "token.hpp"
+#include "microphone.hpp"
 #include "sound.hpp"
 #include "camera.hpp"
 #include "widen.hpp"
@@ -258,6 +259,7 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
         }
         else if (d == u"MOUNTPOINTMANAGER") f = make_fd_file(-1, false, Device::Mount);
         else if (d == u"PNTSPEAKER") f = make_fd_file(-1, false, Device::Sound);  // nt/sound.cpp
+        else if (d == u"PNTMICROPHONE") f = make_fd_file(-1, false, Device::Microphone);  // nt/microphone.cpp
         else if (d == u"PNTCAMERA") f = make_fd_file(-1, false, Device::Camera);  // nt/camera.cpp
         else if (d == u"PNTANDROID") f = make_fd_file(-1, false, Device::Android);
         else if (d == u"MMCSS\\MMTHREAD" || d == u"MMCSS\\TASKINDEX")
@@ -1239,6 +1241,12 @@ NTSYS(NtDeviceIoControlFile) {
     if (f->dev == Device::Sound) {
         u64 info = 0;
         s = sound_ioctl(c.arg32(5), c.arg(8), c.arg32(9), info);
+        complete_io(c, c.arg(1), c.arg(4), s, info);
+        return s;
+    }
+    if (f->dev == Device::Microphone) {
+        u64 info = 0;
+        s = microphone_ioctl(c.arg32(5), c.arg(8), c.arg32(9), info);
         complete_io(c, c.arg(1), c.arg(4), s, info);
         return s;
     }

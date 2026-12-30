@@ -94,6 +94,7 @@ class MainActivity : Activity() {
             runOnUiThread { Toast.makeText(this, text, Toast.LENGTH_LONG).show() }
         }
         session.camera.onAsk = ::askForCamera
+        session.microphone.onAsk = ::askForMicrophone
         session.wifi.onAsk = ::askForNames
         session.wifi.onPanel = ::openNetworks
         applyDisplayRefreshRate()
@@ -182,6 +183,7 @@ class MainActivity : Activity() {
         updateFpsHud()
         guide.look()
         askForCamera()
+        askForMicrophone()
         askForNames()
         updater.onActivityResumed(this)
     }
@@ -241,7 +243,7 @@ class MainActivity : Activity() {
         }
     }
 
-    /** A question for a permission is on the screen: the camera's, or that for the names of Wi-Fi networks. */
+    /** A question for a permission is on the screen: the camera's, the microphone's, or that for the names of Wi-Fi networks. */
     private var asks = false
 
     /** A Windows program wants the camera for the first time. If nobody sees the app then, the question comes when it is seen again. */
@@ -253,6 +255,14 @@ class MainActivity : Activity() {
         asks = true
         askedAt = SystemClock.uptimeMillis()
         requestPermissions(arrayOf(Manifest.permission.CAMERA), CAMERA)
+    }
+
+    /** A Windows program records for the first time. It goes on meanwhile, with silence. */
+    private fun askForMicrophone() {
+        if (!session.microphone.asking || asks || !resumed) return
+        asks = true
+        askedAt = SystemClock.uptimeMillis()
+        requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MICROPHONE)
     }
 
     /** The user looks at the Wi-Fi networks in Windows. Android asks for the location then, so it is said first what for. */
@@ -269,6 +279,7 @@ class MainActivity : Activity() {
         asks = false
         session.wifi.answered(yes)
         askForCamera()
+        askForMicrophone()
     }
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<String>, results: IntArray) {
@@ -281,6 +292,16 @@ class MainActivity : Activity() {
                 val yes = results[0] == PackageManager.PERMISSION_GRANTED
                 session.camera.answered(yes)
                 if (!yes && unasked(Manifest.permission.CAMERA)) onlySettingsHelp(R.string.camera_blocked, R.string.camera_blocked_how)
+                askForMicrophone()
+                askForNames()
+            }
+            MICROPHONE -> {
+                asks = false
+                if (results.isEmpty()) return
+                val yes = results[0] == PackageManager.PERMISSION_GRANTED
+                session.microphone.answered(yes)
+                if (!yes && unasked(Manifest.permission.RECORD_AUDIO)) onlySettingsHelp(R.string.microphone_blocked, R.string.microphone_blocked_how)
+                askForCamera()
                 askForNames()
             }
             // The user may allow the rough location only; that gives no names.
@@ -295,6 +316,7 @@ class MainActivity : Activity() {
             }
             else -> {
                 askForCamera()
+                askForMicrophone()
                 askForNames()
             }
         }
@@ -337,6 +359,7 @@ class MainActivity : Activity() {
             session.onNewColors = {}
             session.onSoundHint = {}
             session.camera.onAsk = {}
+            session.microphone.onAsk = {}
             session.wifi.onAsk = {}
             session.wifi.onPanel = { false }
             session.onNewFrame = { _, _ -> }
@@ -447,5 +470,8 @@ class MainActivity : Activity() {
 
         /** The one for a file. */
         const val PACK = 4
+
+        /** The one for the microphone. */
+        const val MICROPHONE = 5
     }
 }

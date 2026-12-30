@@ -103,6 +103,8 @@
     <string name="limit_despite_how">Windows 会自己控制进程数：后台的应用会更早被关闭，打开的应用多了以后，有的可能打不开。</string>
     <string name="camera_blocked">没有相机权限</string>
     <string name="camera_blocked_how">相机权限被拒绝过两次，Android 不会再询问。要在 Windows 里使用相机，请在接下来的页面打开“权限”并允许使用相机，然后回来重试。</string>
+    <string name="microphone_blocked">没有麦克风权限</string>
+    <string name="microphone_blocked_how">麦克风权限被拒绝过两次，Android 不会再询问。在 Windows 里录的视频和录音都没有声音。要录下声音，请在接下来的页面打开“权限”并允许使用麦克风，然后回来重试。</string>
     <string name="camera_blocked_open">打开设置</string>
     <string name="wifi_title">Wi-Fi 网络的名称</string>
     <string name="wifi_why">Android 只把 Wi-Fi 名称交给有“精确位置”权限的应用。允许后，Windows 会显示当前网络和附近网络的名称。本应用不把这个权限用于别的用途，也不会把热点的地址交给 Windows。\n\n不允许也能正常上网，只是网络名称显示为“Wi-Fi”。</string>
