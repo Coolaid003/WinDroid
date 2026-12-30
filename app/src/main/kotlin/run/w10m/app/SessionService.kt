@@ -40,6 +40,7 @@ class SessionService : Service() {
          */
         private var up = false
         private var wanted = false
+        private var lastProgressNotifyMs = 0L
 
         private fun notification(context: Context): Notification {
             val open = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
@@ -47,7 +48,18 @@ class SessionService : Service() {
             val b = Notification.Builder(context, CHANNEL).setSmallIcon(R.drawable.ic_tiles).setContentIntent(open).setOngoing(true)
             val session = Session.get(context)
             val state = session.state
-            if (state is Session.State.Unpacking) return b.setContentTitle(context.getString(state.work.title)).build()
+            if (state is Session.State.Unpacking) {
+                b.setContentTitle(context.getString(state.work.title))
+                val pct = state.done?.let { String.format(java.util.Locale.ROOT, "%.0f%%", it * 100f) }
+                val sub = listOfNotNull(state.counter, pct, state.amount).joinToString(" · ")
+                if (sub.isNotEmpty()) b.setContentText(sub)
+                if (state.done != null) {
+                    b.setProgress(1000, (state.done * 1000f).toInt().coerceIn(0, 1000), false)
+                } else {
+                    b.setProgress(0, 0, true)
+                }
+                return b.build()
+            }
             if (state == Session.State.Closing) return b.setContentTitle(context.getString(R.string.closing)).setContentText(context.getString(R.string.closing_hint)).build()
             // No button to turn it off then: that would spoil the drive.
             if (session.settingUp) return b.setContentTitle(context.getString(R.string.setting_up)).setContentText(context.getString(R.string.setting_up_hint)).build()
@@ -55,7 +67,16 @@ class SessionService : Service() {
         }
 
         /** What the notification says has changed. The service cannot be started again for that: the app may not be in front. */
-        fun update(context: Context) = context.getSystemService(NotificationManager::class.java).notify(1, notification(context))
+        fun update(context: Context) {
+            lastProgressNotifyMs = android.os.SystemClock.uptimeMillis()
+            context.getSystemService(NotificationManager::class.java).notify(1, notification(context))
+        }
+
+        /** Updates progress notifications at most once per second so background compilation stays visible without rate limits. */
+        fun updateThrottled(context: Context) {
+            val now = android.os.SystemClock.uptimeMillis()
+            if (now - lastProgressNotifyMs >= 1_000L) update(context)
+        }
 
         fun start(context: Context) {
             wanted = true
