@@ -41,7 +41,7 @@
     <string name="compiling_done">优化完成，正在启动 Windows…</string>
     <string name="aot_skip">跳过</string>
     <string name="aot_skip_title">跳过编译系统库？</string>
-    <string name="aot_skip_message">如果跳过预编译，32 位应用将使用 JIT 而不是 AOT 运行，并且启动时自动编译开关也会默认关闭。\n\n你随时可以在“设置”中手动编译 32 位系统库。</string>
+    <string name="aot_skip_message">如果跳过预编译，32 位应用将使用 JIT 而不是 AOT 运行，并且自动编译开关（含启动时及新安装应用的后台编译）也会关闭。\n\n你随时可以在“设置”中重新开启或手动编译 32 位系统库。</string>
     <string name="aot_skip_yes">是，跳过</string>
     <string name="aot_skip_no">否，继续编译</string>
     <string name="setting_up">Windows 正在进行首次设置</string>

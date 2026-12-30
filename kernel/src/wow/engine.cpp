@@ -181,13 +181,6 @@ struct Cpu {
         c.define_unpredictable_behaviour = true;
         c.always_little_endian = true;
         c.enable_cycle_counting = false;
-        // Eliminate per-block ARM64 MSR FPCR pipeline stalls on NEON float blocks and fast-path FP ops
-        // while keeping global monitor (atomics) and precise memory halt (Windows SEH) strictly accurate.
-        c.unsafe_optimizations = true;
-        c.optimizations = Dynarmic::all_safe_optimizations |
-                          Dynarmic::OptimizationFlag::Unsafe_IgnoreStandardFPCRValue |
-                          Dynarmic::OptimizationFlag::Unsafe_ReducedErrorFP |
-                          Dynarmic::OptimizationFlag::Unsafe_InaccurateNaN;
         c.code_cache_size = kCodeCache;
         c.fastmem_pointer = 0;  // the program's addresses are ours
         c.recompile_on_fastmem_failure = false;

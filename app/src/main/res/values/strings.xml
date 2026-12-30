@@ -42,7 +42,7 @@
     <string name="compiling_done">Optimization complete — starting Windows…</string>
     <string name="aot_skip">Skip</string>
     <string name="aot_skip_title">Skip compiling system libraries?</string>
-    <string name="aot_skip_message">If you skip pre-compilation, 32-bit apps will run using JIT instead of AOT, and automatic compilation on startup will be turned off.\n\nYou can still manually compile 32-bit libraries anytime in Settings.</string>
+    <string name="aot_skip_message">If you skip pre-compilation, 32-bit apps will run using JIT instead of AOT, and automatic compilation (on startup and in the background for newly installed apps) will be turned off.\n\nYou can re-enable it or compile 32-bit libraries manually anytime in Settings.</string>
     <string name="aot_skip_yes">Yes, skip</string>
     <string name="aot_skip_no">No, keep compiling</string>
     <string name="setting_up">Windows is setting itself up</string>

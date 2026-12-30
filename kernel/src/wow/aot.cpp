@@ -808,7 +808,7 @@ void aot_flush() {
         std::vector<Dynarmic::A32::AotBlock> batch;
         batch.swap(g_pending);
         lk.unlock();
-        if (!batch.empty()) persist_batch(std::move(batch), true);
+        if (!batch.empty()) persist_batch(std::move(batch));
         return;
     }
     if (g_pending.empty() && !g_flushing) return;
@@ -1183,11 +1183,6 @@ Dynarmic::A32::UserConfig make_offline_config(u64 hwcap) {
     c.define_unpredictable_behaviour = true;
     c.always_little_endian = true;
     c.enable_cycle_counting = false;
-    c.unsafe_optimizations = true;
-    c.optimizations = Dynarmic::all_safe_optimizations |
-                      Dynarmic::OptimizationFlag::Unsafe_IgnoreStandardFPCRValue |
-                      Dynarmic::OptimizationFlag::Unsafe_ReducedErrorFP |
-                      Dynarmic::OptimizationFlag::Unsafe_InaccurateNaN;
     c.code_cache_size = 24u << 20;
     c.fastmem_pointer = 0;
     c.recompile_on_fastmem_failure = false;
@@ -1216,27 +1211,37 @@ int aot_precompile_cli(const std::string& root, const std::string& target) {
     const u64 abi_hash = Dynarmic::A32::Jit::ComputeAotAbiHash(base_cfg);
     aot_set_abi_hash(abi_hash);
 
-    // Prune stale .aot files belonging to an older ABI hash so ABI upgrades do not leave orphaned cache files.
-    if (target == "all" || target == "force" || target == "bg" || target == "system") {
-        if (DIR* d = opendir(aot_dir_path.c_str())) {
-            size_t pruned = 0;
-            while (dirent* e = readdir(d)) {
-                const std::string fn = e->d_name;
-                if (fn.size() <= 4 || fn.compare(fn.size() - 4, 4, ".aot") != 0) continue;
-                const std::string full = aot_dir_path + "/" + fn;
-                int fd = ::open(full.c_str(), O_RDONLY | O_CLOEXEC);
-                if (fd < 0) continue;
-                AotFileHeader hdr{};
-                const bool stale = pread(fd, &hdr, sizeof hdr, 0) != static_cast<ssize_t>(sizeof hdr) ||
-                                   std::memcmp(hdr.magic, kAotMagic, sizeof kAotMagic) != 0 ||
-                                   hdr.version != kAotVersion || hdr.abi_hash != abi_hash;
-                ::close(fd);
-                if (stale && unlink(full.c_str()) == 0) ++pruned;
+    // Clean up any leftover temp files (new.*) from a previously interrupted or skipped --aot run.
+    if (DIR* d = opendir(aot_dir_path.c_str())) {
+        while (dirent* e = readdir(d)) {
+            if (std::strncmp(e->d_name, "new.", 4) == 0) {
+                unlink((aot_dir_path + "/" + e->d_name).c_str());
             }
-            closedir(d);
-            if (pruned > 0) std::fprintf(stderr, "[aot] pruned %zu stale-ABI .aot file(s)\n", pruned);
         }
+        closedir(d);
     }
+
+    auto prune_stale_abi = [&]() {
+        if (target != "all" && target != "force" && target != "bg" && target != "system") return;
+        DIR* d = opendir(aot_dir_path.c_str());
+        if (!d) return;
+        size_t pruned = 0;
+        while (dirent* e = readdir(d)) {
+            const std::string fn = e->d_name;
+            if (fn.size() <= 4 || fn.compare(fn.size() - 4, 4, ".aot") != 0) continue;
+            const std::string full = aot_dir_path + "/" + fn;
+            int fd = ::open(full.c_str(), O_RDONLY | O_CLOEXEC);
+            if (fd < 0) continue;
+            AotFileHeader hdr{};
+            const bool stale = pread(fd, &hdr, sizeof hdr, 0) != static_cast<ssize_t>(sizeof hdr) ||
+                               std::memcmp(hdr.magic, kAotMagic, sizeof kAotMagic) != 0 ||
+                               hdr.version != kAotVersion || hdr.abi_hash != abi_hash;
+            ::close(fd);
+            if (stale && unlink(full.c_str()) == 0) ++pruned;
+        }
+        closedir(d);
+        if (pruned > 0) std::fprintf(stderr, "[aot] pruned %zu stale-ABI .aot file(s)\n", pruned);
+    };
 
     const bool force = (target == "force");
     const bool background = (target == "bg");
@@ -1283,6 +1288,7 @@ int aot_precompile_cli(const std::string& root, const std::string& target) {
     }
 
     if (todo.empty()) {
+        prune_stale_abi();
         const auto scan_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
         std::fprintf(stderr, "[aot] up to date: %zu modules cached (%lld ms, abi=%016llx)\n",
                      skipped, static_cast<long long>(scan_ms), static_cast<unsigned long long>(abi_hash));
@@ -1329,6 +1335,7 @@ int aot_precompile_cli(const std::string& root, const std::string& target) {
         });
     }
     for (auto& th : threads) th.join();
+    prune_stale_abi();
 
     const auto total_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
     std::fprintf(stderr, "[aot] done: compiled %zu/%zu modules (%zu already cached, %zu threads) into %s (%lld ms, abi=%016llx)\n",
