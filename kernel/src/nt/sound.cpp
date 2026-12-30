@@ -251,6 +251,18 @@ static void announce_saved_endpoints(const std::u16string& name, bool records) {
                 RegNode* props = reg_child(*k, u"Properties");
                 if (!props) continue;
                 reg_load(*props);
+                // AudioEndpointBuilder writes KSNODETYPE_HDMI_INTERFACE ({D1B9CC2A-...}) onto plugin Render endpoints,
+                // which causes W10M AudioSrvPolicyManager.dll to skip speaker routing and leave the 21 audio WNF states
+                // (0x41821b2ca3bae875..bb8875) unpublished, breaking PhoneAudioSes.dll!ActivateAudioInterface (FMOD/Unity).
+                if (!records) {
+                    const std::u16string pnp_if = upcase(read_reg_str(reg_value(*props, u"{12d83bd7-cf12-46be-8540-812710d3021c},3")));
+                    const std::u16string ks_node = upcase(read_reg_str(reg_value(*props, u"{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},8")));
+                    constexpr char16_t kSpeakerNode[] = u"{DFF21CE1-F70F-11D0-B917-00A0C9223196}";
+                    if (pnp_if.find(u"PNTSPEAKER") != std::u16string::npos && ks_node != kSpeakerNode) {
+                        const std::vector<u8> val = str_bytes(kSpeakerNode);
+                        reg_set_value(*props, u"{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},8", reg::REG_SZ, val.data(), val.size());
+                    }
+                }
                 const std::u16string dev_id = read_reg_str(reg_value(*props, u"{9c119480-ddc2-4954-a150-5bd240d454ad},2"));
                 if (dev_id.empty() || upcase(dev_id).find(u"SWD\\MMDEVAPI\\") != 0) continue;
                 SavedEndpoint r;
