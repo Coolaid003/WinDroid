@@ -217,8 +217,10 @@ static NTSTATUS open_file(Call& c, u64 handle_out, u32 access, u64 attrs, u64 io
         return st::SUCCESS;
     }
     ResolvedPath rp;
-    // Only fall back to 1440x2560 assets when opening an existing file, never when creating/overwriting.
-    s = resolve_nt_path(path, rp, disposition == FILE_OPEN);
+    // Only fall back to 1440x2560 assets for read-only opens of existing files, never for writes, deletes, or creates.
+    const bool read_only_open = disposition == FILE_OPEN && !wants_write(access) && !(access & 0x10000 /*DELETE*/) &&
+                                !(options & FILE_DELETE_ON_CLOSE);
+    s = resolve_nt_path(path, rp, read_only_open);
     if (!nt_success(s)) {
         PN_TRACE("    open %s: 0x%x", narrow(path).c_str(), s);
         return s;
@@ -876,7 +878,8 @@ NTSYS(NtSetInformationFile) {
                 name = static_cast<File*>(r.get())->nt_path + u"\\" + name;
             }
             ResolvedPath rp;
-            s = resolve_nt_path(name, rp);
+            // Never redirect rename targets onto the 1440x2560 fallback asset.
+            s = resolve_nt_path(name, rp, false);
             if (!nt_success(s)) return s;
             if (rp.exists && !replace) return st::OBJECT_NAME_COLLISION;
             if (rp.exists && rp.host != f->host_path && !file_can_be_replaced(rp.host)) return st::ACCESS_DENIED;
