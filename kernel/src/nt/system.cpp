@@ -249,16 +249,25 @@ static NTSTATUS system_info(u32 cls, u64 buf, u32 len, u32* ret) {
         }
         case 0x37:    // SystemNumaProcessorMap
         case 0x3C: {  // SystemNumaAvailableMemory
-            constexpr u32 n = 0x408;
-            if (ret) *ret = n;
-            if (len < n) return st::INFO_LENGTH_MISMATCH;
-            std::memset(gp<void>(buf), 0, n);
-            *gp<u32>(buf) = 0;  // HighestNodeNumber: one node
-            if (cls == 0x37) {
-                *gp<u64>(buf + 8) = (1ull << g_config.cpus) - 1;  // GROUP_AFFINITY {Mask, Group 0}
-            } else {
-                *gp<u64>(buf + 8) = available_memory();
+            // Verified against W10M 10.0.15254 MSVCR110.dll / KernelBase!GetNumaHighestNodeNumber:
+            // callers pass an 8-byte buffer and check ReturnLength >= 4 for HighestNodeNumber.
+            constexpr u32 kMax = 0x408;
+            const u32 full = cls == 0x37 ? 0x18u : 0x10u;  // 8-byte header + node 0 entry
+            if (len < 4) {
+                if (ret) *ret = full;
+                return st::INFO_LENGTH_MISMATCH;
             }
+            std::memset(gp<void>(buf), 0, std::min(len, kMax));
+            *gp<u32>(buf) = 0;  // HighestNodeNumber: one node
+            if (len >= full) {
+                if (cls == 0x37) {
+                    const u64 mask = g_config.cpus >= 64 ? ~0ull : (1ull << g_config.cpus) - 1;
+                    *gp<u64>(buf + 8) = mask;  // GROUP_AFFINITY {Mask, Group 0}
+                } else {
+                    *gp<u64>(buf + 8) = available_memory();
+                }
+            }
+            if (ret) *ret = std::min(len, full);
             return st::SUCCESS;
         }
         case 0x3A:   // SystemRecommendedSharedDataAlignment
@@ -939,11 +948,55 @@ NTSYS(NtUnloadDriver) { return st::OBJECT_NAME_NOT_FOUND; }
 
 // ---- firmware ------------------------------------------------------------------------------
 //
-// It has no variables and no boot entries, and cannot be given any. bcd.dll compares the entries with the boot
-// configuration whenever a program opens that, and goes on when there are none.
+// Exposes the Microsoft UEFI DeviceID variable ({77fa9abd-0359-4d32-bd60-28f4e78f784b}, "DeviceID", 32 bytes)
+// queried by GetDeviceUniqueID.dll -> kernel32legacy.dll!GetFirmwareEnvironmentVariableExW on W10M 10.0.15254.
+// All other firmware variables report STATUS_VARIABLE_NOT_FOUND, and boot entries remain empty for bcd.dll.
+
+static void firmware_device_id(u8 out[32]) {
+    u64 h = 0xCBF29CE484222325ull;
+    constexpr char kSalt[] = "PocketNT-UEFI-DeviceID-v1";
+    for (unsigned char ch : kSalt) h = (h ^ ch) * 0x100000001B3ull;
+    for (u32 w : owner().machine) h = (h ^ w) * 0x100000001B3ull;
+    for (int i = 0; i < 4; ++i) {
+        u64 z = (h += 0x9E3779B97F4A7C15ull);
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+        z ^= z >> 31;
+        std::memcpy(out + i * 8, &z, 8);
+    }
+}
 
 NTSYS(NtQuerySystemEnvironmentValue) { return 0xC0000100; }  // STATUS_VARIABLE_NOT_FOUND
-NTSYS(NtQuerySystemEnvironmentValueEx) { return 0xC0000100; }
+NTSYS(NtQuerySystemEnvironmentValueEx) {
+    // (VariableName, VendorGuid, Value, ValueLength, Attributes)
+    // Verified against W10M 10.0.15254 kernel32legacy.dll!GetFirmwareEnvironmentVariableExW (+0x2c6a0)
+    // and GetDeviceUniqueID.dll (+0x1698).
+    const u64 name_va = c.arg(0), guid_va = c.arg(1), val_va = c.arg(2), len_va = c.arg(3), attr_va = c.arg(4);
+    auto& as = AddressSpace::get();
+    if (!name_va || !guid_va || !len_va) return st::INVALID_PARAMETER;
+    if (!as.readable(guid_va, 16) || !as.writable(len_va, 4)) return st::ACCESS_VIOLATION;
+    if (attr_va && !as.writable(attr_va, 4)) return st::ACCESS_VIOLATION;
+
+    // {77fa9abd-0359-4d32-bd60-28f4e78f784b} in Windows mixed-endian GUID layout.
+    constexpr u8 kMsUefiGuid[16] = {
+        0xbd, 0x9a, 0xfa, 0x77, 0x59, 0x03, 0x32, 0x4d,
+        0xbd, 0x60, 0x28, 0xf4, 0xe7, 0x8f, 0x78, 0x4b,
+    };
+    if (std::memcmp(gp<void>(guid_va), kMsUefiGuid, 16) != 0) return 0xC0000100;
+    if (read_ustr(name_va) != u"DeviceID") return 0xC0000100;
+
+    constexpr u32 kLen = 32;
+    const u32 cap = *gp<u32>(len_va);
+    *gp<u32>(len_va) = kLen;
+    if (!val_va || cap < kLen) return st::BUFFER_TOO_SMALL;
+    if (!as.writable(val_va, kLen)) return st::ACCESS_VIOLATION;
+
+    u8 id[kLen];
+    firmware_device_id(id);
+    std::memcpy(gp<void>(val_va), id, kLen);
+    if (attr_va) *gp<u32>(attr_va) = 0x00000007u;  // NV | BS | RT
+    return st::SUCCESS;
+}
 NTSYS(NtSetSystemEnvironmentValue) { return st::NOT_SUPPORTED; }
 NTSYS(NtSetSystemEnvironmentValueEx) { return st::NOT_SUPPORTED; }
 static NTSTATUS empty_list(u64 length) {
