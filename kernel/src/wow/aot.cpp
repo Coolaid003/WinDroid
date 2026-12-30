@@ -44,9 +44,9 @@ namespace {
 constexpr char kAotMagic[8] = {'P', 'N', 'T', 'A', 'O', 'T', '0', '2'};
 constexpr u32 kAotVersion = 2;
 constexpr u32 kAotFlagPrecompileComplete = 1u << 0;  // written by offline --aot (distinguishes full precompile from partial runtime cache)
-constexpr size_t kMaxAotFileBytes = 320u << 20;       // 320 MiB sanity cap per module file (mmap'd on demand)
-constexpr size_t kMaxModuleCodeBytes = 256u << 20;    // effectively unlimited ARM64 code per module
-constexpr size_t kMaxModuleBlocks = 2000000;          // effectively unlimited blocks per module
+constexpr size_t kMaxAotFileBytes = 1024u << 20;      // 1 GiB sanity cap per module file (fits large ARM32 DLLs such as venetium_engine.dll, < 4 GiB u32 offset)
+constexpr size_t kMaxModuleCodeBytes = 512u << 20;    // max raw ARM64 code bytes per module
+constexpr size_t kMaxModuleBlocks = 2500000;          // max blocks per module
 constexpr size_t kMaxTrackedModules = 512;
 
 static_assert(sizeof(Dynarmic::A32::AotReloc) == 8);
