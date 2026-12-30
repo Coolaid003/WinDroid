@@ -16,7 +16,7 @@ OUT="$HERE/../../work/build/tests/$(basename "$DIR")/out"  # one for each direct
 accept=0
 [ "${1:-}" = --accept ] && accept=1 && shift
 names=("$@")
-[ $# -gt 0 ] || names=(boot app forward trap poplist keyed stack view wait port promise views remote window refresh messages queue touch readers buttons sinks fingers net socks stranger wfp phone nlm wifi devquery devices devrace camera consent sound console security acting rights programs loglimit outside trace disk cpu crypt saved position path setting token hive keys regnotify oplock states quirk protect jit transaction link names apps full journal index regrace cells job budget com critical ends leave killed dwm shared m4 quota torn cmd32 saved32 io32 trap32 fault32 code32 cache32 threads32 port32 promise32 views32 window32 net32 socks32 crypt32 float32 vector32 crc32 sweep forward32 camera32 tls https https32 arch)
+[ $# -gt 0 ] || names=(boot app forward trap poplist keyed stack view wait port promise views remote window refresh messages queue touch readers buttons sinks fingers net socks stranger wfp phone nlm wifi devquery devices devrace camera consent sound console security acting rights programs loglimit outside trace disk cpu crypt saved position path setting token hive keys regnotify oplock states quirk protect jit transaction link names apps full journal index regrace cells job budget com critical ends leave killed dwm shared m4 quota torn gpu cmd32 saved32 io32 trap32 fault32 code32 cache32 threads32 port32 promise32 views32 window32 net32 socks32 crypt32 float32 vector32 crc32 sweep forward32 camera32 tls https https32 arch)
 journal="$DIR/$WINROOT/Windows/System32/config/POCKETNT.JOURNAL"
 mkdir -p "$OUT" "$WANT"
 
@@ -347,6 +347,17 @@ one() {
         # A second process's picture in that of dwm.exe; its limit in the driver's memory; and one that dies in the driver.
         m4 | quota | torn) SERIAL="$SERIAL" DIR="$DIR" WINROOT="$WINROOT" VM="$VM" OUT="$OUT" "$HERE/gfx/test.sh" "$1" ;;
         killed) killed ;;
+        # Direct3D by the phone's GPU and by WARP, in a 64-bit and a 32-bit program that share textures: neither with the GPU,
+        # one of them, the other, both; and both once more with the 32-bit one as the maker.
+        gpu) for d in System32 SysArm32; do
+                 on_device "[ -f $DIR/$WINROOT/Windows/$d/pntd3d.dll ]" || { echo "skipped: no pntd3d.dll in $d (driver/umd/build.sh)"; return; }
+             done
+             for who in 0 gpu.exe gpu32.exe gpu.exe,gpu32.exe; do
+                 echo "--- the GPU is for: $who"
+                 VARS="POCKETNT_GPU=$who POCKETNT_GPU_LACKS=ok" run 40 'C:\t\gpu.exe' 'C:\t\gpu32.exe'
+             done
+             echo "--- made by the 32-bit one"
+             VARS="POCKETNT_GPU=gpu.exe,gpu32.exe POCKETNT_GPU_LACKS=ok" run 40 'C:\t\gpu32.exe' 'C:\t\gpu.exe' ;;
         # 32-bit programs: the system's own, its exit code, and one kind of program starting the other.
         cmd32) run 20 'C:\Windows\SysArm32\cmd.exe' /c ver
                run 20 'C:\Windows\SysArm32\cmd.exe' /c 'exit 7'

@@ -501,7 +501,7 @@ NTSTATUS AddressSpace::protect(u64& base, u64& size, u32 prot, u32& old_prot) {
         !(errno == EACCES && host & PROT_EXEC && allocs_.at(ab).type == MEM_IMAGE && detach_from_file(start, end, host)))
         return st::INVALID_PAGE_PROTECTION;
     apply(start, end, MEM_COMMIT, prot);
-    if (wow::active()) wow::code_changed(start, end - start);
+    if (wow::active()) wow::code_changed(start, end - start, (host & PROT_WRITE) != 0 || !(host & PROT_EXEC) || (prot & PAGE_GUARD) != 0);
     base = start;
     size = end - start;
     return st::SUCCESS;

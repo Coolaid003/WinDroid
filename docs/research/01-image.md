@@ -48,12 +48,13 @@ the licence files that Microsoft ships with the apps are kept as they are, ident
 `Programs\CommonFiles\Xaps`. core and full both pass [measured].
 The tool cannot read two hives in an old format (`settings.dat`, `BCD-Template`); `verify` lists them.
 
-**Our own files**: files that do not come from Microsoft are written in `[[ours]]` in the profile. 0.7.5 has 22 of them, and another
-48 belong to our apps (`own-apps.toml`). 0.7 had 21: no 32-bit `pntcamera.dll`. 0.6 had 18: no `pntcamera.dll`, `pntspeaker.dll` or `setup.exe`.
+**Our own files**: files that do not come from Microsoft are written in `[[ours]]` in the profile. There are 23 of them, and another
+48 belong to our apps (`own-apps.toml`). 0.7.5 had 22: no 32-bit `pntd3d.dll`. 0.7 had 21: no 32-bit `pntcamera.dll`. 0.6 had 18: no `pntcamera.dll`, `pntspeaker.dll` or `setup.exe`.
 
 | File | Purpose | Run before the build |
 |---|---|---|
 | `Windows\System32\pntd3d.dll` | The Direct3D 11 driver for the phone's graphics processor, see 07 | `bash kernel/driver/umd/build.sh work/build/driver/pntd3d.dll`; build it under exactly this file name, because the name is written into the file |
+| `Windows\SysArm32\pntd3d.dll` | The same for 32-bit programs, see 07, section 13.19 | `bash kernel/driver/umd/build.sh work/build/driver/arm/pntd3d.dll arm` |
 | `Windows\System32\pntcamera.dll` | The phone's camera, as a media source of Media Foundation, see 09 | `bash kernel/driver/camera/build.sh work/build/driver/camera/pntcamera.dll`; the name of the output file is written into the file, so another name gives another hash |
 | `Windows\SysArm32\pntcamera.dll` | The same for 32-bit programs, Windows' own Camera among them, see 09, section 11 | `bash kernel/driver/camera/build.sh work/build/driver/camera/arm/pntcamera.dll arm` |
 | `Windows\System32\pntspeaker.dll` | Sound output, see "Sound needs only one file" below | `bash kernel/driver/speaker/build.sh work/build/kernel-snd/pntspeaker.dll` |

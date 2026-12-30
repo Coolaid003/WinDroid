@@ -12,6 +12,7 @@
 #include "../nt.hpp"
 #include "../syscall.hpp"
 #include "../vm.hpp"
+#include "aot.hpp"
 #include "wow.hpp"
 
 namespace pn::wow {
@@ -126,6 +127,7 @@ static void map_ntdll32() {
     auto sec = open_image_section(u"\\??\\C:\\Windows\\SysArm32\\ntdll.dll", s);
     u64 base = 0;
     if (!sec || !nt_success(s = map_image(sec, base))) fatal("cannot map SysArm32\\ntdll.dll (0x%x)", s);
+    aot_module_mapped(*sec, base);
     // Relocation of the 32-bit ntdll and of the 64-bit one, then what _WOW64_SHARED_INFORMATION counts up.
     u64 block[10] = {base - sec->img.image_base, 0};
     int i = 2;
@@ -339,6 +341,7 @@ static void bind_win32k() {
 }
 
 void image_mapped(const Section& sec, u64 base) {
+    if (sec.img.arm32) aot_module_mapped(sec, base);
     // wowarmhw.dll puts the 32-bit TEB in TPIDR_EL0, which is TPIDRURW to 32-bit code. Here it is the host thread's own
     // pointer, and what 32-bit code reads comes from the engine. This is the one place where Microsoft's code is changed.
     constexpr u32 kWrite = 0xD51BD040, kNop = 0xD503201F;  // msr tpidr_el0, x?

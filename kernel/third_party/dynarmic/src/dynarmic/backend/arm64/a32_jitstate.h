@@ -32,6 +32,7 @@ struct A32JitState {
     u32 exclusive_state = 0;
     u32 exclusive_address = 0;
     u64 exclusive_value = 0;
+    u32 tpidrurw = 0;
 
     u32 Cpsr() const;
     void SetCpsr(u32 cpsr);

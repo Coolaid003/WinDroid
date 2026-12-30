@@ -61,12 +61,14 @@
             android:exported="false"
             android:label="@string/files_title"
             android:screenOrientation="portrait"
+            android:theme="@style/Settings"
             android:taskAffinity="${applicationId}.files" />
         <activity
             android:name=".InstallActivity"
             android:exported="true"
             android:label="@string/installer_intent_label"
             android:screenOrientation="portrait"
+            android:theme="@style/Settings"
             android:taskAffinity="${applicationId}.install">
             <!-- Open Windows app packages by MIME type from Android file managers / browsers. -->
             <intent-filter>

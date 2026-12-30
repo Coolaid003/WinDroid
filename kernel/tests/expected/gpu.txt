@@ -1,0 +1,148 @@
+--- the GPU is for: 0
+drawn by WARP
+  cleared, cc: cc, a shader reads cc000000
+  drawn, 66: 66, a shader reads 66000000
+  added to .2, 99: 99, a shader reads 99000000
+  over .2, ff: ff, a shader reads ff000000
+  times the target's .2, 33: 33, a shader reads 33000000
+  times the constant's .4, 66: 66, a shader reads 66000000
+  only alpha written, 99: 99, a shader reads 99000000
+  all but alpha written, 33: 33, a shader reads 33000000
+  a view for any order cleared, cc: cc, a shader reads cc000000
+  written by a compute shader, 66: 66, a shader reads 66000000
+  the other program draws with WARP
+  red, the view stays bound: seen
+  green, the view stays bound: seen
+  blue, the view is bound again: seen
+  white, the view is bound again: seen
+  yellow, copied: seen
+  cyan, copied: seen
+  the other draws red, its maker sees it: yes
+  the other draws green, its maker sees it: yes
+  the other draws blue, its maker sees it: yes
+  behind a mutex: red: seen
+  behind a mutex: the other has answered with white: yes
+  behind a mutex: green: seen
+  behind a mutex: the other has answered with yellow: yes
+  behind a mutex: blue: seen
+  behind a mutex: the other has answered with cyan: yes
+[exit 0]
+--- the GPU is for: gpu.exe
+drawn by the GPU
+  cleared, cc: cc, a shader reads cc000000
+  drawn, 66: 66, a shader reads 66000000
+  added to .2, 99: 99, a shader reads 99000000
+  over .2, ff: ff, a shader reads ff000000
+  times the target's .2, 33: 33, a shader reads 33000000
+  times the constant's .4, 66: 66, a shader reads 66000000
+  only alpha written, 99: 99, a shader reads 99000000
+  all but alpha written, 33: 33, a shader reads 33000000
+  a view for any order cleared, cc: cc, a shader reads cc000000
+  written by a compute shader, 66: 66, a shader reads 66000000
+  the kernel copies 64 KB: 0, 0; one byte more than there is: c0000005; to where that is too much: c0000005; to an end beyond all memory: c0000005
+  the other program draws with WARP
+  red, the view stays bound: seen
+  green, the view stays bound: seen
+  blue, the view is bound again: seen
+  white, the view is bound again: seen
+  yellow, copied: seen
+  cyan, copied: seen
+  the other draws red, its maker sees it: yes
+  the other draws green, its maker sees it: yes
+  the other draws blue, its maker sees it: yes
+  behind a mutex: red: seen
+  behind a mutex: the other has answered with white: yes
+  behind a mutex: green: seen
+  behind a mutex: the other has answered with yellow: yes
+  behind a mutex: blue: seen
+  behind a mutex: the other has answered with cyan: yes
+[exit 0]
+--- the GPU is for: gpu32.exe
+drawn by WARP
+  cleared, cc: cc, a shader reads cc000000
+  drawn, 66: 66, a shader reads 66000000
+  added to .2, 99: 99, a shader reads 99000000
+  over .2, ff: ff, a shader reads ff000000
+  times the target's .2, 33: 33, a shader reads 33000000
+  times the constant's .4, 66: 66, a shader reads 66000000
+  only alpha written, 99: 99, a shader reads 99000000
+  all but alpha written, 33: 33, a shader reads 33000000
+  a view for any order cleared, cc: cc, a shader reads cc000000
+  written by a compute shader, 66: 66, a shader reads 66000000
+  the other program draws with the GPU
+  red, the view stays bound: seen
+  green, the view stays bound: seen
+  blue, the view is bound again: seen
+  white, the view is bound again: seen
+  yellow, copied: seen
+  cyan, copied: seen
+  the other draws red, its maker sees it: yes
+  the other draws green, its maker sees it: yes
+  the other draws blue, its maker sees it: yes
+  behind a mutex: red: seen
+  behind a mutex: the other has answered with white: yes
+  behind a mutex: green: seen
+  behind a mutex: the other has answered with yellow: yes
+  behind a mutex: blue: seen
+  behind a mutex: the other has answered with cyan: yes
+[exit 0]
+--- the GPU is for: gpu.exe,gpu32.exe
+drawn by the GPU
+  cleared, cc: cc, a shader reads cc000000
+  drawn, 66: 66, a shader reads 66000000
+  added to .2, 99: 99, a shader reads 99000000
+  over .2, ff: ff, a shader reads ff000000
+  times the target's .2, 33: 33, a shader reads 33000000
+  times the constant's .4, 66: 66, a shader reads 66000000
+  only alpha written, 99: 99, a shader reads 99000000
+  all but alpha written, 33: 33, a shader reads 33000000
+  a view for any order cleared, cc: cc, a shader reads cc000000
+  written by a compute shader, 66: 66, a shader reads 66000000
+  the kernel copies 64 KB: 0, 0; one byte more than there is: c0000005; to where that is too much: c0000005; to an end beyond all memory: c0000005
+  the other program draws with the GPU
+  red, the view stays bound: seen
+  green, the view stays bound: seen
+  blue, the view is bound again: seen
+  white, the view is bound again: seen
+  yellow, copied: seen
+  cyan, copied: seen
+  the other draws red, its maker sees it: yes
+  the other draws green, its maker sees it: yes
+  the other draws blue, its maker sees it: yes
+  behind a mutex: red: seen
+  behind a mutex: the other has answered with white: yes
+  behind a mutex: green: seen
+  behind a mutex: the other has answered with yellow: yes
+  behind a mutex: blue: seen
+  behind a mutex: the other has answered with cyan: yes
+[exit 0]
+--- made by the 32-bit one
+drawn by the GPU
+  cleared, cc: cc, a shader reads cc000000
+  drawn, 66: 66, a shader reads 66000000
+  added to .2, 99: 99, a shader reads 99000000
+  over .2, ff: ff, a shader reads ff000000
+  times the target's .2, 33: 33, a shader reads 33000000
+  times the constant's .4, 66: 66, a shader reads 66000000
+  only alpha written, 99: 99, a shader reads 99000000
+  all but alpha written, 33: 33, a shader reads 33000000
+  a view for any order cleared, cc: cc, a shader reads cc000000
+  written by a compute shader, 66: 66, a shader reads 66000000
+  the kernel copies 64 KB: 0, 0; one byte more than there is: c0000005; to where that is too much: c0000005; to an end beyond all memory: c0000005
+  the other program draws with the GPU
+  red, the view stays bound: seen
+  green, the view stays bound: seen
+  blue, the view is bound again: seen
+  white, the view is bound again: seen
+  yellow, copied: seen
+  cyan, copied: seen
+  the other draws red, its maker sees it: yes
+  the other draws green, its maker sees it: yes
+  the other draws blue, its maker sees it: yes
+  behind a mutex: red: seen
+  behind a mutex: the other has answered with white: yes
+  behind a mutex: green: seen
+  behind a mutex: the other has answered with yellow: yes
+  behind a mutex: blue: seen
+  behind a mutex: the other has answered with cyan: yes
+[exit 0]

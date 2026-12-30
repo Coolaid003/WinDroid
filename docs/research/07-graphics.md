@@ -155,7 +155,7 @@ on, and the statistics are answered accordingly.
 ## 9. Tests and debug options
 
 Graphics tests among the regression tests (`kernel/tests/run.sh`): `dwm` (M3), `m4`, `quota`, `torn` (death of a graphics process,
-section 10.4); the last three are in `kernel/tests/gfx/test.sh`. The measurements in this note (starting apps repeatedly,
+section 10.4); the last three are in `kernel/tests/gfx/test.sh`; and `gpu` (section 13.19). The measurements in this note (starting apps repeatedly,
 measuring frame rates and CPU, killing sessions at random, comparing pictures point by point) were made with one-off scripts that
 are not in the repository.
 
@@ -567,7 +567,7 @@ There is no kernel32.dll on the phone (it is inside kernelbase.dll), so the prod
 Off by default; `POCKETNT_GPU=1` turns it on, and only for `C:\PROGRAMS\Start\StartHost.exe` (decided by the full path; a program
 of the same name elsewhere does not count). The code is our own and does not change Microsoft's files:
 
-- `pntd3d.dll` (`driver/umd`): the Direct3D 11 user-mode driver inside the Windows program; it imports only kernelbase.dll and
+- `pntd3d.dll` (`driver/umd`): the Direct3D 11 user-mode driver inside the Windows program (32-bit ones: section 13.19); it imports only kernelbase.dll and
   ntdll.dll;
 - `pntgpu` (`driver/gpu`): an Android process that runs Vulkan; one for each program that uses the GPU, ending with its last
   device;
@@ -691,7 +691,7 @@ Start through a shared texture of 304x354. It needs three things that were missi
 
 A waiting thread looks every 100 milliseconds whether the owner's process still exists; if not, it returns WAIT_ABANDONED, so
 nobody waits for ever. The GPU driver additionally needs `OpenResource`: two devices of the same process share one pntgpu, so the
-opened texture is the same image. It cannot open textures of other processes.
+opened texture is the same image. Textures of other processes: section 13.19.
 
 [observed] The ring appears. It moves once when Start appears, and again every time one returns from an app to Start; it does not
 move on returning from the app list.
@@ -886,3 +886,60 @@ Not chosen:
 
 Decision (27 December): not done now. From 0.6.1 on the app first guides the user through lifting Android's limit; the GPU is off
 by default, and the cost in memory has not been measured.
+
+### 13.19 The driver for more programs: 32-bit ones, textures between processes, A8, kept pipelines (2026-12-29)
+
+What Start does has not changed: `POCKETNT_GPU=1` is still for StartHost.exe only, and dwm stays on WARP. `POCKETNT_GPU` may also name
+programs (`a.exe,b.exe`), or say `apps` for every program. Nothing in the app sets either; they are for tests, and each such
+program has a pntgpu more, which counts towards Android's 32 (section 13.18).
+
+**32-bit programs.** `Windows\SysArm32\pntd3d.dll` is the same source, built with `kernel/driver/umd/build.sh DIRECTORY/pntd3d.dll arm`. The
+ring and the arenas are mapped below 4 GB for it, and copies of 32 KB and more go through the kernel (`Escape::Copy`), because the
+program's own memcpy is translated. The kernel checks that both ranges are the program's.
+
+**Textures between processes.** Each process draws to an image of its own on the GPU; what all see is the kernel's memory, in WARP's
+layout (section 13.13). Behind the pixels stands a `SharedTail` (`driver/common/protocol.hpp`): a count that goes up with every change, and
+whether WARP is drawing into the texture now. So a process takes the memory into its image only when it has become newer.
+
+- An image goes to the memory with a flush if another process has the texture, or can open it by its global handle; the buffers of
+  a swap chain only with a present. A texture that only two devices of one process share has one image and is not copied: that is
+  the ring of the Cortana tile (section 13.14). If another process opens such a texture later, it sees it from the next flush on.
+- WARP names a shared texture in the allocation list of `NtGdiDdDDIRender` only with the first commands that use it, or once per turn
+  with its keyed mutex, and never says so when it later draws into it [observed]. So the kernel remembers per context what was named,
+  and counts a change after every one of its commands. dwm is the exception: it only reads the programs' pictures.
+- After it has got a keyed mutex, a program with the GPU driver waits until the commands of the one before are done, for 3 seconds
+  at most; WARP's own commands wait in the kernel's queue.
+
+The test `gpu` (`tests/gfx/gpu.c`, and `tests/arm32/gpu32.c` from the same source) has two programs share textures, with a global handle and
+with a keyed mutex; 64-bit and 32-bit, each with the GPU and with WARP. Needs `pntd3d.dll` in both folders.
+
+**A8_UNORM.** Vulkan has this format only with VK_KHR_maintenance5. Without it an A8 is an R8 whose red is the alpha: when it is
+sampled, drawn to, blended, cleared, and written by a compute shader. The virtual machine's GPU does not have the extension, so this
+path is what the tests run [observed: 13 checks, the same as WARP but for one rounding by one level, which was there before].
+
+**Kept pipelines.** pntgpu keeps what the GPU's driver has compiled in `$TMPDIR/pntgpu.vkcache`, one file for all programs, written after 2
+seconds without work. The file has a checksum, and the GPU and its driver's version have to be the same;
+else it is ignored. It only saves time.
+
+**What it costs** [observed, virtual machine with 6 cores]
+
+| Flush after a draw into | before | now |
+|---|---|---|
+| a texture of its own, 1440x2560 | 0.02 ms | 0.02 ms |
+| one that a second device of the process has, 304x354 (the ring) | 0.02 ms | 0.02 to 0.05 ms |
+| one that other processes may have, 1440x2560 | 0.03 ms, and they saw nothing of it | 2.2 ms; in a later session of the same machine 4.6 to 5.7 ms |
+| a swap chain's buffer, with the present, 1440x2560 | 6.4 to 7.2 ms | 6.5 to 7.0 ms |
+
+**A new driver with an older kernel** (the image may be newer than the app) draws as before; only a texture that was first shared inside
+one process stays empty in another one [observed].
+
+With WARP, which is what everybody has who does not switch the GPU on, flush and present take as long as before: 0.6 to 0.8 ms in three
+rounds each.
+
+**The virtual machine is not steady with many pntgpu one after the other** [observed]: a memory block is refused now and then
+(`[gpu] no arena of 64 MB` says at which step), Vulkan extensions are missing in one process and there in the next, and the machine itself
+ended several times, in its own gfxstream and MoltenVK. The build from before did the same. Such tests run one at a time, with the older
+build beside them.
+
+**Not tested:** any phone. That is the memory which the GPU exports (`VK_KHR_external_memory_fd`, here only the search for memory types and
+the dedicated allocation are new), a GPU whose queues for drawing are not the first family, and one with VK_KHR_maintenance5.

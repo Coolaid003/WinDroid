@@ -11,6 +11,7 @@ using gpu::u64;
 using gpu::u8;
 
 void say(const char* f, ...);
+struct SharedImage;
 
 // Memory both the program and the GPU see.
 struct Slice {
@@ -56,10 +57,12 @@ public:
     Slice take(u32 size, gpu::ArenaKind kind);
     void give(const Slice& s);  // once the current submission is done
     u8* at(const Slice& s) const { return bases_[s.arena] + s.offset; }
+    void fast_copy(void* dst, const void* src, u32 bytes);
 
     u32 new_id(int table);
     void free_id(int table, u32 id) { ids_[table].free.push_back(id); }
     u32 context = 0;  // whose commands these are
+    std::vector<SharedImage*> shared;  // the textures that other processes see too, each once (main.cpp)
 
 private:
     bool connect();

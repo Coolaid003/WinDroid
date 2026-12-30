@@ -269,7 +269,9 @@ NTSYS(NtFlushInstructionCache) {
     // Another process's addresses mean nothing here: Chromium patches its children before they run.
     u64 a = c.arg(1), n = c.arg(2);
     if (is_self_process(c.arg(0)) && a && n && AddressSpace::get().readable(a, n)) __builtin___clear_cache(gp<char>(a), gp<char>(a + n));
-    if (wow::active() && is_self_process(c.arg(0))) a ? wow::code_changed(a, n) : wow::code_changed(0, wow::kEnd);
+    if (wow::active() && is_self_process(c.arg(0))) {
+        a ? wow::code_changed(a, n, n > 0 && n <= (16u << 20)) : wow::code_changed(0, wow::kEnd, false);
+    }
     return st::SUCCESS;
 }
 

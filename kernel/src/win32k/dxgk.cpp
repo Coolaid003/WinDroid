@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "../boot.hpp"
+#include "../dcomp/driver.hpp"
 #include "../fs.hpp"
 #include "../log.hpp"
 #include "../spawn.hpp"
@@ -50,7 +51,9 @@ bool have_gpu() {
         const char* v = std::getenv("POCKETNT_GPU");  // 0: do without it
         if ((v && *v == '0') || (!v && windows_mobile()) || !gpu_available()) return false;
         ResolvedPath rp;
-        return nt_success(resolve_nt_path(u"\\??\\C:\\Windows\\System32\\pntd3d.dll", rp)) && rp.exists;  // and the driver
+        const std::u16string dll = wow::active() ? u"\\??\\C:\\Windows\\SysArm32\\pntd3d.dll"
+                                                 : u"\\??\\C:\\Windows\\System32\\pntd3d.dll";
+        return nt_success(resolve_nt_path(dll, rp)) && rp.exists;  // and the driver
     }();
     return yes;
 }
@@ -63,6 +66,7 @@ bool chosen_for_gpu() {
         if (!have_gpu()) return false;
         std::string all = std::getenv("POCKETNT_GPU"), me = narrow(process().image_path.substr(process().image_path.rfind(u'\\') + 1));
         if (all == "1") return is_start();
+        if (strcasecmp(all.c_str(), "apps") == 0) return true;
         all = "," + all + ",", me = "," + me + ",";
         return strcasestr(all.c_str(), me.c_str()) != nullptr;
     }();
@@ -120,7 +124,7 @@ u64 Object::seen() {
     std::lock_guard lk(mu);
     const u64 from = align_down(memory, kPage);
     if (!view) {
-        const u64 all = align_up(memory + (type == Fence ? 8 : size), kPage) - from;
+        const u64 all = align_up(memory + (type == Fence ? 8 : ::gpu::shared_tail_at(size ? size : 4096) + ::gpu::kSharedTail), kPage) - from;
         NTSTATUS s = AddressSpace::get().map_view(view, all, MEM_MAPPED, type == Fence ? PAGE_READONLY : PAGE_READWRITE, kSessionFd,
                                                   from - kSessionBase, true, nullptr, wow::zero_bits());
         if (!nt_success(s)) return view = 0;
@@ -427,6 +431,7 @@ NTSYS(NtGdiDdDDICreateDevice) {
     if (!p || !is_adapter(*gp<u32>(p))) return st::INVALID_PARAMETER;
     auto o = std::make_shared<Object>();
     o->type = Object::Device;
+    o->by_gpu = on_gpu(*gp<u32>(p));
     *gp<u32>(p + 0xC) = add(o);
     return st::SUCCESS;
 }
@@ -446,9 +451,11 @@ NTSYS(NtGdiDdDDIDestroyDevice) {
 // D3DKMT_CREATECONTEXT {hDevice, node, engine, flags, data*, size, hint, hContext@0x20 out, ...}
 NTSYS(NtGdiDdDDICreateContext) {
     u64 p = c.arg(0);
-    if (!p || !find(*gp<u32>(p), Object::Device)) return st::INVALID_PARAMETER;
+    auto device = p ? find(*gp<u32>(p), Object::Device) : nullptr;
+    if (!device) return st::INVALID_PARAMETER;
     auto o = std::make_shared<Object>();
     o->type = Object::Context;
+    o->by_gpu = device->by_gpu;
     o->size = kBuffers;
     o->owned = nt_success(AddressSpace::get().allocate(o->memory, o->size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE, {wow::zero_bits()}));
     if (!o->owned) return st::NO_MEMORY;
@@ -519,7 +526,7 @@ NTSYS(NtGdiDdDDICreateAllocation) {
     }
     if (resource) resource->parts.insert(resource->parts.end(), made.begin(), made.end());
     if (flags & 1) gp<u32>(p)[1] = add(resource);
-    if (shared && !(flags & 0x40)) gp<u32>(p)[2] = name_globally(*resource->shared);
+    if (shared && !(flags & 0x40)) gp<u32>(p)[2] = name_globally(*resource->shared), seen_outside(*shared);
     return st::SUCCESS;
 }
 
@@ -753,6 +760,18 @@ NTSYS(NtGdiDdDDIDestroyDCFromMemory) {
     return st::SUCCESS;
 }
 
+// What the context's next commands may draw into: the shared allocations that it has named so far, and these.
+std::vector<std::shared_ptr<Drawing>> drawings(Object& context, std::vector<std::shared_ptr<Object>> named) {
+    std::vector<std::shared_ptr<Drawing>> all;
+    std::lock_guard lk(g_mu);
+    std::erase_if(context.drawn, [](auto& w) { return w.expired(); });
+    for (auto& a : named)
+        if (std::none_of(context.drawn.begin(), context.drawn.end(), [&](auto& w) { return w.lock() == a; })) context.drawn.push_back(a);
+    for (auto& w : context.drawn)
+        if (auto a = w.lock()) all.push_back(std::make_shared<Drawing>(std::move(a)));
+    return all;
+}
+
 // D3DKMT_RENDER {hContext, offset, length, allocations, patches, commands*@0x18 out, size, list*@0x28 out,
 // size, patches*@0x38 out, size, flags@0x44, ...}
 NTSYS(NtGdiDdDDIRender) {
@@ -763,8 +782,17 @@ NTSYS(NtGdiDdDDIRender) {
     // the first is set when it is the turn of these commands, and the context goes on when the program has set the
     // second. Each may be nought. It looks for SYAK in the same place.
     u32* command = gp<u32>(o->memory + gp<u32>(p)[1]);
+    // In the list behind them: {allocation, 1 if the commands draw into it}. WARP names a shared texture there with the first
+    // commands that use it, and then no more, or not before the next turn with its mutex, also when it draws into what it has
+    // only read before [observed]. So the context remembers, and whatever a program uses counts as drawn into. The window
+    // manager is the exception: it reads the programs' pictures and draws into none of them.
+    const u32* list = gp<u32>(o->memory + kCommands);
+    std::vector<std::shared_ptr<Object>> named;
+    for (u32 i = 0; i < std::min(gp<u32>(p)[3], kAllocations); ++i)
+        if (auto a = find(list[i * 2], Object::Allocation); a && a->shared && (list[i * 2 + 1] & 1 || !dcomp::window_manager())) named.push_back(a);
     if (gp<u32>(p)[2] >= 0x18 && command[0] == 0x434E5953 && command[1] == 0x18) {
         Work w{Work::Commands, {}, {}, nullptr, nullptr};
+        w.drawing = drawings(*o, std::move(named));
         NTSTATUS s = st::SUCCESS;
         if (u64 h = *reinterpret_cast<u64*>(command + 2)) w.event = ref_as<pn::Event>(h, pn::ObjType::Event, s);
         if (u64 h = *reinterpret_cast<u64*>(command + 4); h && nt_success(s)) w.done = ref_as<pn::Event>(h, pn::ObjType::Event, s);

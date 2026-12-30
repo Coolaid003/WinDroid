@@ -24,6 +24,7 @@ static void EmitCoprocessorException() {
 }
 
 static void CallCoprocCallback(oaknut::CodeGenerator& code, EmitContext& ctx, A32::Coprocessor::Callback callback, IR::Inst* inst = nullptr, std::optional<Argument::copyable_reference> arg0 = {}, std::optional<Argument::copyable_reference> arg1 = {}) {
+    ctx.ebi.cacheable = false;
     ctx.reg_alloc.PrepareForCall({}, arg0, arg1);
 
     if (callback.user_arg) {
@@ -75,6 +76,19 @@ void EmitIR<IR::Opcode::A32CoprocSendOneWord>(oaknut::CodeGenerator& code, EmitC
     const auto CRm = static_cast<A32::CoprocReg>(coproc_info[4]);
     const auto opc2 = static_cast<unsigned>(coproc_info[5]);
 
+    if (ctx.conf.inline_windows_cp15 && coproc_num == 15 && !two && !opc1) {
+        if (CRn == A32::CoprocReg::C13 && CRm == A32::CoprocReg::C0 && opc2 == 2) {
+            auto Wvalue = ctx.reg_alloc.ReadW(args[1]);
+            RegAlloc::Realize(Wvalue);
+            code.STR(Wvalue, Xstate, offsetof(A32JitState, tpidrurw));
+            return;
+        }
+        if (CRn == A32::CoprocReg::C7 && ((CRm == A32::CoprocReg::C10 && (opc2 == 4 || opc2 == 5)) || (CRm == A32::CoprocReg::C5 && opc2 == 4))) {
+            code.DMB(oaknut::BarrierOp::ISH);
+            return;
+        }
+    }
+
     std::shared_ptr<A32::Coprocessor> coproc = ctx.conf.coprocessors[coproc_num];
     if (!coproc) {
         EmitCoprocessorException();
@@ -94,6 +108,7 @@ void EmitIR<IR::Opcode::A32CoprocSendOneWord>(oaknut::CodeGenerator& code, EmitC
     }
 
     if (const auto destination_ptr = std::get_if<u32*>(&action)) {
+        ctx.ebi.cacheable = false;
         auto Wvalue = ctx.reg_alloc.ReadW(args[1]);
         RegAlloc::Realize(Wvalue);
 
@@ -135,6 +150,7 @@ void EmitIR<IR::Opcode::A32CoprocSendTwoWords>(oaknut::CodeGenerator& code, Emit
     }
 
     if (const auto destination_ptrs = std::get_if<std::array<u32*, 2>>(&action)) {
+        ctx.ebi.cacheable = false;
         auto Wvalue1 = ctx.reg_alloc.ReadW(args[1]);
         auto Wvalue2 = ctx.reg_alloc.ReadW(args[2]);
         RegAlloc::Realize(Wvalue1, Wvalue2);
@@ -161,6 +177,28 @@ void EmitIR<IR::Opcode::A32CoprocGetOneWord>(oaknut::CodeGenerator& code, EmitCo
     const auto CRm = static_cast<A32::CoprocReg>(coproc_info[4]);
     const auto opc2 = static_cast<unsigned>(coproc_info[5]);
 
+    if (ctx.conf.inline_windows_cp15 && coproc_num == 15 && !two && !opc1) {
+        if (CRn == A32::CoprocReg::C13 && CRm == A32::CoprocReg::C0 && opc2 == 2) {
+            auto Wvalue = ctx.reg_alloc.WriteW(inst);
+            RegAlloc::Realize(Wvalue);
+            code.LDR(Wvalue, Xstate, offsetof(A32JitState, tpidrurw));
+            return;
+        }
+        if (CRn == A32::CoprocReg::C13 && CRm == A32::CoprocReg::C0 && opc2 == 3) {
+            auto Wvalue = ctx.reg_alloc.WriteW(inst);
+            RegAlloc::Realize(Wvalue);
+            code.MOV(Wvalue, WZR);
+            return;
+        }
+        if (CRn == A32::CoprocReg::C9 && CRm == A32::CoprocReg::C13 && opc2 == 0) {
+            auto Wvalue = ctx.reg_alloc.WriteW(inst);
+            RegAlloc::Realize(Wvalue);
+            code.MRS(Xscratch0, oaknut::SystemReg::CNTVCT_EL0);
+            code.MOV(Wvalue, Wscratch0);
+            return;
+        }
+    }
+
     std::shared_ptr<A32::Coprocessor> coproc = ctx.conf.coprocessors[coproc_num];
     if (!coproc) {
         EmitCoprocessorException();
@@ -180,6 +218,7 @@ void EmitIR<IR::Opcode::A32CoprocGetOneWord>(oaknut::CodeGenerator& code, EmitCo
     }
 
     if (const auto source_ptr = std::get_if<u32*>(&action)) {
+        ctx.ebi.cacheable = false;
         auto Wvalue = ctx.reg_alloc.WriteW(inst);
         RegAlloc::Realize(Wvalue);
 
@@ -200,6 +239,13 @@ void EmitIR<IR::Opcode::A32CoprocGetTwoWords>(oaknut::CodeGenerator& code, EmitC
     const unsigned opc = coproc_info[2];
     const auto CRm = static_cast<A32::CoprocReg>(coproc_info[3]);
 
+    if (ctx.conf.inline_windows_cp15 && coproc_num == 15 && !two && !opc && CRm == A32::CoprocReg::C9) {
+        auto Xvalue = ctx.reg_alloc.WriteX(inst);
+        RegAlloc::Realize(Xvalue);
+        code.MRS(Xvalue, oaknut::SystemReg::CNTVCT_EL0);
+        return;
+    }
+
     std::shared_ptr<A32::Coprocessor> coproc = ctx.conf.coprocessors[coproc_num];
     if (!coproc) {
         EmitCoprocessorException();
@@ -219,6 +265,7 @@ void EmitIR<IR::Opcode::A32CoprocGetTwoWords>(oaknut::CodeGenerator& code, EmitC
     }
 
     if (const auto source_ptrs = std::get_if<std::array<u32*, 2>>(&action)) {
+        ctx.ebi.cacheable = false;
         auto Xvalue = ctx.reg_alloc.WriteX(inst);
         RegAlloc::Realize(Xvalue);
 

@@ -43,5 +43,6 @@ State of 0.7.6. "Tested" means virtual machines with Android 12 and 16 unless a 
 
 ## Reporting
 
-Use the [bug form](../../issues/new/choose). The log is behind *Log* at the top right of the app; it can hold names of files and
-apps, so look through it before you attach it.
+Use the [bug form](../../issues/new?template=bug.yml). The log is in the app under *Menu → Logs*; it can hold names of files and
+apps, so look through it before you attach it. Wishes have [a form of their own](../../issues/new?template=feature.yml); questions
+go to [Discussions](../../discussions/categories/q-a).
