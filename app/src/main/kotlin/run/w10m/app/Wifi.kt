@@ -30,8 +30,8 @@ import android.os.Handler
 class Wifi(private val context: Context) {
     /** On the main thread: the user looks at the networks, and has not been asked for the permission. The activity does that. */
     var onAsk: () -> Unit = {}
-    /** On the main thread: Windows asked to open Android's Wi-Fi panel to switch networks or enable Wi-Fi. */
-    var onPanel: () -> Unit = {}
+    /** On the main thread: the user wants another network, or Wi-Fi on or off. The activity opens Android's list; false: it cannot. */
+    var onPanel: () -> Boolean = { false }
     /** Whether that question is still open. */
     var asking = false
         private set
@@ -43,7 +43,9 @@ class Wifi(private val context: Context) {
     private val wifi = context.getSystemService(WifiManager::class.java)
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private var tell: ((String) -> Unit)? = null
-    private var sendRaw: ((String) -> Unit)? = null
+    private var sendLine: ((String) -> Unit)? = null
+    /** The user is in Android's list. Not in the activity, for Android may make another one of that meanwhile. */
+    private var away = false
     private var last = ""
     /** The user has said no: until the app starts anew they are not asked again. */
     private var refused = false
@@ -79,10 +81,10 @@ class Wifi(private val context: Context) {
         }
     }
 
-    /** Windows starts; `tell` brings it lines. */
-    fun begin(tell: (String) -> Unit, sendRaw: (String) -> Unit = tell) {
+    /** Windows starts; `tell` brings it lines that last, `sendLine` one that is only for this moment. */
+    fun begin(tell: (String) -> Unit, sendLine: (String) -> Unit) {
         this.tell = tell
-        this.sendRaw = sendRaw
+        this.sendLine = sendLine
         last = ""
         val filter = IntentFilter(WifiManager.WIFI_STATE_CHANGED_ACTION)
         filter.addAction(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION)
@@ -95,7 +97,8 @@ class Wifi(private val context: Context) {
     fun end() {
         if (tell == null) return
         tell = null
-        sendRaw = null
+        sendLine = null
+        away = false
         asking = false
         context.unregisterReceiver(broadcasts)
         networks?.let(connectivity::unregisterNetworkCallback)
@@ -109,18 +112,30 @@ class Wifi(private val context: Context) {
         if (yes && tell != null && used?.name == NAMELESS && allowed()) listen()
     }
 
-    /** `W look` / `W panel`, on a thread of the link. */
+    /** On a thread of the link: `W look`, somebody looks at the list of networks in Windows; `W panel`, see onPanel. */
     fun take(line: String) {
         when (line) {
             "W look" -> main.post(::look)
-            "W panel" -> main.post { onPanel() }
+            "W panel" -> main.post(::choose)
         }
     }
 
-    /** The user has come back from Android's Wi-Fi panel (or it could not be opened). */
-    fun panelClosed() {
-        sendRaw?.invoke("W back")
-        main.post(::say)
+    private fun choose() {
+        if (tell == null || away) return
+        away = onPanel()
+        if (!away) back()
+    }
+
+    /** The user is in front of Windows again. */
+    fun returned() {
+        if (away) back()
+    }
+
+    /** Windows is joining until it hears this, or for a minute. */
+    private fun back() {
+        away = false
+        sendLine?.invoke("W back")
+        say()
     }
 
     /** What the user has said to the question. */

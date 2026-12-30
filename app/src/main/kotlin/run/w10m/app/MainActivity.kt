@@ -95,7 +95,7 @@ class MainActivity : Activity() {
         }
         session.camera.onAsk = ::askForCamera
         session.wifi.onAsk = ::askForNames
-        session.wifi.onPanel = ::openWifiPanel
+        session.wifi.onPanel = ::openNetworks
         applyDisplayRefreshRate()
         updateFpsHud()
         show(session.state)
@@ -158,28 +158,14 @@ class MainActivity : Activity() {
     }
 
     private var resumed = false
-    private var wifiPanelOpened = false
 
-    private fun openWifiPanel() {
-        if (!resumed || isFinishing) {
-            session.wifi.panelClosed()
-            return
-        }
-        wifiPanelOpened = true
-        val intents = listOf(
-            Intent(Settings.Panel.ACTION_WIFI),
-            Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY),
-            Intent(Settings.ACTION_WIFI_SETTINGS),
-        )
-        for (i in intents) {
-            try {
-                startActivity(i)
-                return
-            } catch (_: ActivityNotFoundException) {
-            }
-        }
-        wifiPanelOpened = false
-        session.wifi.panelClosed()
+    /**
+     * Android's own list of networks, in a panel over Windows, or as a page where Android has no such panel. False: it does not open.
+     * Not the panel for the internet: that one is a window of the status bar's, and nobody would tell when it is closed.
+     */
+    private fun openNetworks(): Boolean {
+        if (!resumed || session.state != Session.State.Running) return false
+        return listOf(Settings.Panel.ACTION_WIFI, Settings.ACTION_WIFI_SETTINGS).any { runCatching { startActivity(Intent(it)) }.isSuccess }
     }
 
     override fun onPause() {
@@ -191,10 +177,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         resumed = true
-        if (wifiPanelOpened) {
-            wifiPanelOpened = false
-            session.wifi.panelClosed()
-        }
+        session.wifi.returned()
         applyDisplayRefreshRate()
         updateFpsHud()
         guide.look()
@@ -355,7 +338,7 @@ class MainActivity : Activity() {
             session.onSoundHint = {}
             session.camera.onAsk = {}
             session.wifi.onAsk = {}
-            session.wifi.onPanel = {}
+            session.wifi.onPanel = { false }
             session.onNewFrame = { _, _ -> }
         }
         screen.release()
